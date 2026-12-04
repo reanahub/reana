@@ -371,15 +371,69 @@ def test_cluster_undeploy_waits_for_release_deletion_before_cleanup(
     from reana.reana_dev.cluster import cluster_undeploy
 
     run_command_mock.side_effect = lambda cmd, component, return_output=False: (
-        "reana\n" if cmd.startswith("helm ls") else None
+        "reana\n" if cmd.startswith("helm ls") else ""
     )
 
-    runner = CliRunner()
-    result = runner.invoke(cluster_undeploy, ["--kubernetes", kubernetes])
+    result = CliRunner().invoke(cluster_undeploy, ["--kubernetes", kubernetes])
 
     assert result.exit_code == 0
     commands = [c.args[0] for c in run_command_mock.call_args_list]
-    assert commands[1] == (
-        "helm uninstall reana -n default --cascade foreground --wait"
-    )
+    uninstall_cmd = "helm uninstall reana -n default --cascade foreground --wait"
+    assert commands.index(uninstall_cmd) < commands.index(cleanup_command)
     assert commands[-1] == cleanup_command
+
+
+@patch("reana.reana_dev.cluster.run_command")
+def test_cluster_undeploy_deletes_user_workloads(run_command_mock):
+    """Test cluster-undeploy deletes user workloads in main and runtime namespaces."""
+    from reana.reana_dev.cluster import cluster_undeploy
+
+    responses = {
+        "helm ls --short -n default": "reana\n",
+        "helm get values reana -n default --all -o yaml": "namespace_runtime: reana-runtime\n",
+        "kubectl api-resources -o name": "jobs.batch\ndaskclusters.kubernetes.dask.org\ndaskautoscalers.kubernetes.dask.org\nmiddlewares.traefik.io\n",
+        'kubectl get job -n default -o jsonpath="{.items[*].metadata.name}"': "reana-run-batch-1 other-job",
+        'kubectl get ingress -n default -o jsonpath="{.items[*].metadata.name}"': "reana-run-session-1 reana-ingress",
+        'kubectl get daskclusters -n default -o jsonpath="{.items[*].metadata.name}"': "reana-run-dask-1",
+        'kubectl get job -n reana-runtime -o jsonpath="{.items[*].metadata.name}"': "reana-run-job-2",
+    }
+    run_command_mock.side_effect = lambda cmd, *a, **kw: responses.get(cmd, "")
+
+    result = CliRunner().invoke(cluster_undeploy, [])
+
+    assert result.exit_code == 0
+    cmds = [c.args[0] for c in run_command_mock.call_args_list]
+    flags = "--cascade=foreground --wait=true --ignore-not-found"
+
+    assert f"kubectl delete job -n default {flags} reana-run-batch-1" in cmds
+    assert f"kubectl delete ingress -n default {flags} reana-run-session-1" in cmds
+    assert f"kubectl delete daskclusters -n default {flags} reana-run-dask-1" in cmds
+    assert f"kubectl delete job -n reana-runtime {flags} reana-run-job-2" in cmds
+    assert (
+        f"kubectl delete daskautoscalers -n default -l reana-run-dask-workflow-uuid {flags}"
+        in cmds
+    )
+    assert (
+        f"kubectl delete middlewares -n reana-runtime -l reana-run-dask-workflow-uuid {flags}"
+        in cmds
+    )
+    assert not any("other-job" in c or "reana-ingress" in c for c in cmds)
+
+
+@patch("reana.reana_dev.cluster.run_command")
+def test_cluster_undeploy_skips_missing_crds(run_command_mock):
+    """Test cluster-undeploy skips Dask/Traefik CRDs when not installed."""
+    from reana.reana_dev.cluster import cluster_undeploy
+
+    responses = {
+        "helm ls --short -n default": "reana\n",
+        "kubectl api-resources -o name": "jobs.batch\ningresses.networking.k8s.io\n",
+    }
+    run_command_mock.side_effect = lambda cmd, *a, **kw: responses.get(cmd, "")
+
+    result = CliRunner().invoke(cluster_undeploy, [])
+
+    assert result.exit_code == 0
+    cmds = [c.args[0] for c in run_command_mock.call_args_list]
+    assert not any("dask" in c and "delete dask" in c for c in cmds)
+    assert not any("middlewares" in c for c in cmds)

@@ -501,6 +501,68 @@ def cluster_deploy(
         run_command(cmd, "reana")
 
 
+def _get_runtime_namespace(instance_name, namespace):
+    """Return the configured runtime namespace for a REANA Helm release, if any."""
+    values_output = run_command(
+        f"helm get values {instance_name} -n {namespace} --all -o yaml",
+        "reana",
+        return_output=True,
+    )
+    values = yaml.safe_load(values_output) or {}
+    return values.get("namespace_runtime") or None
+
+
+def _delete_user_workloads(namespaces):
+    """Delete runtime user workloads across the given namespaces."""
+    api_resources_output = run_command(
+        "kubectl api-resources -o name", "reana", return_output=True
+    )
+    available_resources = set(api_resources_output.splitlines())
+
+    def _has_resource(plural_name):
+        return any(
+            res == plural_name or res.startswith(f"{plural_name}.")
+            for res in available_resources
+        )
+
+    dask_label = "reana-run-dask-workflow-uuid"
+    dask_label_resources = [
+        res for res in ("daskautoscalers", "middlewares") if _has_resource(res)
+    ] + ["ingress"]
+
+    prefix_resources = ["job", "networkpolicy", "ingress"]
+    if _has_resource("daskclusters"):
+        prefix_resources.append("daskclusters")
+
+    for ns in namespaces:
+        # 1. Delete Dask autoscalers, middlewares, and dashboard ingresses first
+        #    so autoscalers stop reconciling before DaskClusters are torn down.
+        for resource in dask_label_resources:
+            run_command(
+                f"kubectl delete {resource} -n {ns} -l {dask_label} "
+                f"--cascade=foreground --wait=true --ignore-not-found",
+                "reana",
+            )
+
+        # 2. Delete jobs, validation network policies, interactive session ingresses,
+        #    and DaskClusters by their `reana-run-` name prefix.
+        for resource in prefix_resources:
+            names_output = run_command(
+                f'kubectl get {resource} -n {ns} -o jsonpath="{{.items[*].metadata.name}}"',
+                "reana",
+                return_output=True,
+            )
+            matching = [
+                name for name in names_output.split() if name.startswith("reana-run-")
+            ]
+            if matching:
+                run_command(
+                    f"kubectl delete {resource} -n {ns} --cascade=foreground "
+                    f"--wait=true --ignore-not-found {' '.join(matching)}",
+                    "reana",
+                )
+
+
 @cluster_commands.command(name="cluster-undeploy")
 @click.option(
     "--namespace", "-n", default="default", help="Kubernetes namespace [default]"
@@ -522,6 +584,13 @@ def cluster_undeploy(namespace, instance_name, kubernetes):  # noqa: D301
         f"helm ls --short -n {namespace}", "reana", return_output=True
     ).splitlines()
     if instance_name in helm_releases:
+        runtime_namespace = _get_runtime_namespace(instance_name, namespace)
+        target_namespaces = [namespace]
+        if runtime_namespace and runtime_namespace != namespace:
+            target_namespaces.append(runtime_namespace)
+
+        _delete_user_workloads(target_namespaces)
+
         for cmd in [
             # Wait for the pods to terminate before their data is removed.
             f"helm uninstall {instance_name} -n {namespace} --cascade foreground --wait",
