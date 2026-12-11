@@ -7,7 +7,6 @@ reana_hostport: 30443 # NodePort for incoming HTTPS connections
 # Bundled identity provider for local development only.
 keycloak:
   enabled: true
-  frontend_url: https://localhost:30443/keycloak
   # Deliberate development-only exception. The server restricts HTTP to the
   # exact generated Keycloak Service/realm backchannel base.
   backchannel_allow_http: true
@@ -24,7 +23,6 @@ components:
     image: docker.io/reanahub/reana-server
     environment:
       REANA_SCHEDULER_REQUEUE_SLEEP: 2
-      REANA_RATELIMIT_SLOW: "5 per second"
       REANA_RATELIMIT_GUEST_USER: "100 per second"
       REANA_RATELIMIT_AUTHENTICATED_USER: "100 per second"
       # REANA Server serves a self-signed certificate in local development, so
