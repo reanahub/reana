@@ -835,12 +835,12 @@ def bump_semver2_version(current_version: str, part=None) -> str:
     :return: String representation of the next version
     :rtype: string
     """
-    if not semver.VersionInfo.isvalid(current_version):
+    if not semver.Version.is_valid(current_version):
         click.echo(
             f"Current version {current_version} is not a valid semver2 version. Please amend it"
         )
 
-    parsed_current_version = semver.VersionInfo.parse(current_version)
+    parsed_current_version = semver.Version.parse(current_version)
     next_version = ""
     if parsed_current_version.build or part == "build":
         next_version = parsed_current_version.bump_build()
@@ -976,7 +976,7 @@ def translate_pep440_to_semver2(pep440_version: str) -> str:
     semver2_version_string = f"{parsed_pep440_version.major}.{parsed_pep440_version.minor}.{parsed_pep440_version.micro}"
     if dev_post_pre_semver2:
         semver2_version_string += f"-{dev_post_pre_semver2}"
-    if semver.VersionInfo.isvalid(semver2_version_string):
+    if semver.Version.is_valid(semver2_version_string):
         return semver2_version_string
     else:
         click.secho(
@@ -1112,7 +1112,7 @@ def get_docker_tag(component):
 
     if parse_pep440_version(tag):
         return translate_pep440_to_semver2(tag)
-    elif semver.VersionInfo.isvalid(tag):
+    elif semver.Version.is_valid(tag):
         return tag
     else:
         display_message(

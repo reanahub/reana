@@ -50,7 +50,7 @@ install_requires = [
     "click>=7",
     "colorama>=0.3.9",
     "PyYAML>=5.1,<7.0",
-    "semver>=2.10.2,<3.0.0",
+    "semver>=3.1.3,<4.0.0",
     "packaging>=20.4",
 ]
 
@@ -80,7 +80,7 @@ setup(
             "reana-benchmark = reana.reana_benchmark.cli:reana_benchmark",
         ],
     },
-    python_requires=">=3.8",
+    python_requires=">=3.10",
     extras_require=extras_require,
     install_requires=install_requires,
     classifiers=[
