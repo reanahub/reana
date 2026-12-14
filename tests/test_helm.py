@@ -294,6 +294,23 @@ def _header(headers, name):
     not shutil.which("helm"),
     reason="helm must be installed",
 )
+def test_nginx_config_hides_nginx_version(tmp_path):
+    """REANA-UI does not send the Nginx version."""
+    rendered = _render_helm_chart(tmp_path)
+    nginx_conf = next(
+        doc["data"]["reana-ui.conf"]
+        for doc in _rendered_documents(rendered)
+        if doc["kind"] == "ConfigMap"
+        and doc["metadata"]["name"].endswith("-ui-nginx-config")
+    )
+
+    assert "server_tokens off;" in nginx_conf
+
+
+@pytest.mark.skipif(
+    not shutil.which("helm"),
+    reason="helm must be installed",
+)
 def test_nginx_config_root_viewer_headers(tmp_path):
     """The ROOT file viewer can be embedded and is sandboxed, while the UI cannot be framed."""
     server, viewer = _render_ui_nginx_blocks(tmp_path)
