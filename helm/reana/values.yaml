@@ -458,10 +458,6 @@ components:
       log_all: true
       log_4xx: true
       log_5xx: true
-      idle: 0
-      max_requests: 1999
-      max_worker_lifetime: 0
-      reload_on_rss: 250
   reana_cache:
     resources: {} # Cache pod resources.
     #  limits:

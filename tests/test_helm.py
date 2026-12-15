@@ -1264,6 +1264,54 @@ def test_bundled_traefik_service_and_tls(tmp_path):
     not shutil.which("helm"),
     reason="helm must be installed",
 )
+@pytest.mark.parametrize(
+    "uwsgi",
+    [
+        {},
+        # previous chart defaults, which may be copied in deployment values
+        {
+            "idle": 0,
+            "max_requests": 1999,
+            "max_worker_lifetime": 0,
+            "reload_on_rss": 250,
+        },
+    ],
+)
+def test_job_controller_worker_is_not_recycled(tmp_path, uwsgi):
+    """The only job controller worker runs for as long as the workflow."""
+    rendered = _render_helm_chart(
+        tmp_path,
+        values={
+            "namespace_runtime": "reana-runtime",
+            "components": {"reana_job_controller": {"uwsgi": uwsgi}},
+        },
+    )
+    configs = {
+        doc["metadata"]["namespace"]: doc["data"]["uwsgi.ini"]
+        for doc in _rendered_documents(rendered)
+        if doc["kind"] == "ConfigMap"
+        and doc["metadata"]["name"] == "uwsgi-config-reana-job-controller"
+    }
+
+    assert set(configs) == {"default", "reana-runtime"}
+    for uwsgi_ini in configs.values():
+        settings = dict(
+            line.split(" = ", 1) for line in uwsgi_ini.splitlines() if " = " in line
+        )
+        assert settings["processes"] == "1"
+        assert not settings.keys() & {
+            "idle",
+            "max-requests",
+            "max-requests-delta",
+            "max-worker-lifetime",
+            "reload-on-rss",
+        }
+
+
+@pytest.mark.skipif(
+    not shutil.which("helm"),
+    reason="helm must be installed",
+)
 def test_pgbouncer_configuration(tmp_path):
     """PgBouncer must get its settings and its user list from mounted files."""
     rendered = _render_helm_chart(
