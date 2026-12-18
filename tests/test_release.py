@@ -18,13 +18,17 @@ from reana.reana_dev import release
 from reana.reana_dev.cli import reana_dev
 
 
-def test_pypi_release_uses_modules_from_active_environment():
-    """Build and upload through modules from the active environment."""
+def test_pypi_release_commands():
+    """Build, check and upload both distributions with the active environment."""
     python = shlex.quote(sys.executable)
-    commands = release._pypi_release_commands()
 
-    assert commands[1].startswith(f"{python} -m build ")
-    assert commands[2].startswith(f"{python} -m twine ")
+    # Without --sdist or --wheel, build creates both distributions.
+    assert release._pypi_release_commands() == [
+        "rm -rf dist",
+        f"{python} -m build",
+        f"{python} -m twine check --strict ./dist/*",
+        f"{python} -m twine upload ./dist/*",
+    ]
 
 
 def test_pypi_release_requires_release_tools(monkeypatch):

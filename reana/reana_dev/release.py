@@ -101,7 +101,10 @@ def _pypi_release_commands():
     python = shlex.quote(sys.executable)
     return [
         "rm -rf dist",
-        f"{python} -m build --sdist",
+        # Build the sdist and then a wheel from it, so the wheel contains
+        # what an installation from the sdist would.
+        f"{python} -m build",
+        f"{python} -m twine check --strict ./dist/*",
         f"{python} -m twine upload ./dist/*",
     ]
 
@@ -256,6 +259,11 @@ def release_pypi(ctx, component, timeout):  # noqa: D301
                          * (7) special value 'ALL' that will expand to include
                                all REANA repositories.
     :type component: str
+
+    If the upload stops after the first file, do not run this command again:
+    it would rebuild the files. Upload the missing file from the component's
+    ``dist`` directory with ``twine upload`` instead, after checking that the
+    published file's SHA-256 matches the local one.
     """
     _ensure_pypi_release_tools()
     components = select_components(component)
