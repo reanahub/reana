@@ -75,10 +75,10 @@ will still be unable to sign in until an administrator resolves it. Options:
 
   - Link each account by hand:
       $ kubectl -n {{ .Release.Namespace }} exec deployment/{{ include "reana.prefix" . }}-server -c rest-api -- \
-            flask reana-admin create-admin-user --email jane.doe@example.org \
-                                                --idp-issuer https://issuer.example.org \
-                                                --idp-subject oidc-subject
-    (works for any user, not just admins -- see `flask reana-admin --help`.)
+            flask reana-admin link-user-identity --email jane.doe@example.org \
+                                                 --idp-issuer https://issuer.example.org \
+                                                 --idp-subject oidc-subject
+    (see `flask reana-admin link-user-identity --help`.)
   - Enable automatic email-based linking for your issuer, so a user whose
     verified IdP email matches their existing REANA account is linked on
     first login without administrator action. This trusts your issuer's
@@ -101,7 +101,7 @@ Fresh installs are unaffected by this.
 If you are deploying REANA for the first time, there are a few steps left to
 finalise its configuration.
 
-1. Initialise the database:
+1. Initialise the database (new installations only -- do not run this on an existing database, as it marks all migrations as done without running them):
 
     $ kubectl -n {{ .Release.Namespace }} exec deployment/{{ include "reana.prefix" . }}-server -c rest-api -- \
         ./scripts/create-database.sh
