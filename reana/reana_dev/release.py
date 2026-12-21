@@ -424,8 +424,9 @@ def release_docker_copy(
 ):  # noqa: D301
     """Copy Docker images from one registry to another.
 
-    This command uses ``docker buildx imagetools create`` to copy multi-arch
-    images between registries without rebuilding them.
+    This command uses ``docker buildx imagetools create`` to copy images
+    between registries without rebuilding them. Both single-platform and
+    multi-platform images keep their digests.
 
     \b
     :param components: The option ``component`` can be repeated. The value may
@@ -500,7 +501,18 @@ def release_docker_copy(
             except subprocess.CalledProcessError:
                 pass  # image doesn't exist, proceed with copy
 
-        cmd = f"docker buildx imagetools create -t {dst_image} {src_image}"
+        # copy single-platform manifests as they are, without wrapping them in
+        # an image index, which would change their digest
+        cmd = [
+            "docker",
+            "buildx",
+            "imagetools",
+            "create",
+            "--prefer-index=false",
+            "-t",
+            dst_image,
+            src_image,
+        ]
         run_command(cmd, component_, dry_run=dry_run)
 
         if not dry_run:

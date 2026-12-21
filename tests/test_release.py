@@ -76,3 +76,42 @@ def test_pypi_release_checks_tools_before_cleaning(monkeypatch):
     assert result.exit_code != 0
     assert "missing release tools" in result.output
     assert cleaned == []
+
+
+@pytest.mark.parametrize("options, dry_run", [([], False), (["--dry-run"], True)])
+def test_release_docker_copy_preserves_digests(monkeypatch, options, dry_run):
+    """Copy the source manifest as it is and push only to the destination."""
+    commands = []
+    monkeypatch.setattr(release, "select_components", lambda *args: ["reana-ui"])
+    monkeypatch.setattr(release, "is_component_dockerised", lambda component: True)
+    monkeypatch.setattr(
+        release, "is_component_releasable", lambda *args, **kwargs: True
+    )
+    monkeypatch.setattr(release, "get_docker_tag", lambda component: "1.0.0")
+    monkeypatch.setattr(
+        release,
+        "run_command",
+        lambda cmd, *args, **kwargs: commands.append((cmd, kwargs.get("dry_run"))),
+    )
+
+    def report_missing_destination(cmd, **kwargs):
+        raise release.subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setattr(release.subprocess, "check_output", report_missing_destination)
+
+    result = CliRunner().invoke(
+        reana_dev, ["release-docker-copy", "-c", "reana-ui", *options]
+    )
+
+    assert result.exit_code == 0, result.output
+    command = [
+        "docker",
+        "buildx",
+        "imagetools",
+        "create",
+        "--prefer-index=false",
+        "-t",
+        "registry.cern.ch/reanahub/reana-ui:1.0.0",
+        "docker.io/reanahub/reana-ui:1.0.0",
+    ]
+    assert commands[-1] == (command, dry_run)
