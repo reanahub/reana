@@ -444,6 +444,89 @@ def test_job_controller_receives_vetted_container_images(
     not shutil.which("helm"),
     reason="helm must be installed",
 )
+def test_database_settings_reach_all_components(tmp_path):
+    """Database settings must reach the infrastructure and the job controllers."""
+    rendered = _render_helm_chart(
+        tmp_path,
+        {
+            "components": {
+                "reana_db": {
+                    "environment": {
+                        "SQLALCHEMY_MAX_OVERFLOW": 3,
+                        "SQLALCHEMY_POOL_PRE_PING": True,
+                        "SQLALCHEMY_POOL_RECYCLE": None,
+                        "SQLALCHEMY_POOL_SIZE": 10,
+                        "SQLALCHEMY_POOL_TIMEOUT": 60,
+                    }
+                },
+                "reana_job_controller": {
+                    "environment": {
+                        "SQLALCHEMY_MAX_OVERFLOW": 0,
+                        "SQLALCHEMY_POOL_PRE_PING": False,
+                        "SQLALCHEMY_POOL_TIMEOUT": None,
+                    }
+                },
+            }
+        },
+    )
+    documents = _rendered_documents(rendered)
+
+    config_map = next(
+        document
+        for document in documents
+        if document["metadata"]["name"] == "reana-database-config"
+    )
+    settings = {
+        name: value
+        for name, value in config_map["data"].items()
+        if name.startswith("SQLALCHEMY_")
+    }
+    assert settings == {
+        "SQLALCHEMY_MAX_OVERFLOW": "3",
+        "SQLALCHEMY_POOL_PRE_PING": "true",
+        "SQLALCHEMY_POOL_SIZE": "10",
+        "SQLALCHEMY_POOL_TIMEOUT": "60",
+    }
+
+    job_controller_env = next(
+        json.loads(env_var["value"])
+        for document in documents
+        if document["metadata"]["name"] == "reana-workflow-controller"
+        and document["kind"] == "Deployment"
+        for container in document["spec"]["template"]["spec"]["containers"]
+        for env_var in container.get("env", [])
+        if env_var["name"] == "REANA_JOB_CONTROLLER_ENV_VARS"
+    )
+    del job_controller_env["REANA_VETTED_CONTAINER_IMAGES"]
+    assert job_controller_env == {
+        "SQLALCHEMY_MAX_OVERFLOW": 0,
+        "SQLALCHEMY_POOL_PRE_PING": False,
+        "SQLALCHEMY_POOL_TIMEOUT": 60,
+    }
+
+
+@pytest.mark.skipif(
+    not shutil.which("helm"),
+    reason="helm must be installed",
+)
+@pytest.mark.parametrize("name", ["REANA_SQLALCHEMY_DATABASE_URI", "REANA_DB_HOST"])
+def test_unsupported_database_settings_are_rejected(tmp_path, name):
+    """Other database settings must be rejected without showing their value."""
+    rendered = _render_helm_chart(
+        tmp_path,
+        {"components": {"reana_db": {"environment": {name: "dummy-value"}}}},
+        check=False,
+    )
+
+    assert rendered.returncode != 0
+    assert f"components.reana_db.environment.{name} is not supported" in rendered.stderr
+    assert "dummy-value" not in rendered.stdout + rendered.stderr
+
+
+@pytest.mark.skipif(
+    not shutil.which("helm"),
+    reason="helm must be installed",
+)
 @pytest.mark.parametrize(
     "shared_storage",
     [
