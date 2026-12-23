@@ -11,12 +11,72 @@
 
 set -e
 
-# Colors for output
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-RED='\033[0;31m'
-NC='\033[0m' # No Color
+# Output helpers shared by all REANA shell scripts; keep them identical.
+# shellcheck disable=SC2329
+{
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then STDOUT_COLOUR=true; else STDOUT_COLOUR=false; fi
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then STDERR_COLOUR=true; else STDERR_COLOUR=false; fi
+
+    print_arrow() {
+        if [ "$STDOUT_COLOUR" = true ]; then
+            printf '\033[%s;1m==>\033[0m \033[1m%s\033[0m\n' "$1" "$2"
+        else
+            printf '==> %s\n' "$2"
+        fi
+    }
+
+    print_label() {
+        if [ "$STDERR_COLOUR" = true ]; then
+            printf '\033[%s;1m%s:\033[0m %s\n' "$1" "$2" "$3" >&2
+        else
+            printf '%s: %s\n' "$2" "$3" >&2
+        fi
+    }
+
+    print_heading() { print_arrow 34 "$*"; }
+    print_command() { print_arrow 32 "$*"; }
+    print_success() { printf '%s\n' "$*"; }
+    print_warning() { print_label 33 Warning "$*"; }
+    print_error() { print_label 31 Error "$*"; }
+
+    format_command() {
+        local arg display="" quote="'" escaped="'\\''"
+        for arg in "$@"; do
+            case $arg in
+            "{}") ;;
+            "" | *[!A-Za-z0-9_./=:,+@%-]*)
+                arg="'${arg//$quote/$escaped}'"
+                ;;
+            esac
+            display="$display $arg"
+        done
+        printf '%s' "${display# }"
+    }
+
+    # Not for shell functions (set -e does not apply inside them) or captured
+    # output (announce such commands with print_command instead).
+    run_cmd() {
+        local display status=0
+        display=$(format_command "$@")
+        print_command "$display"
+        "$@" || status=$?
+        if [ "$status" -ne 0 ]; then
+            print_error "Command \`$display\` exited with status $status."
+        fi
+        return "$status"
+    }
+}
+
+# Colours for the items and events of the status report.
+if [ "$STDOUT_COLOUR" = true ]; then
+    BLUE=$'\033[34m'
+    GREEN=$'\033[32m'
+    YELLOW=$'\033[33m'
+    RED=$'\033[31m'
+    NC=$'\033[0m'
+else
+    BLUE='' GREEN='' YELLOW='' RED='' NC=''
+fi
 
 # Default config for configure command
 BATCH_CPU=2
@@ -33,30 +93,14 @@ REMOVE_WORKLOADS=false
 REMOVE_RESOURCES=false
 REMOVE_KUEUE=false
 
-# Helper functions
-print_status() {
-    echo -e "${GREEN}✅ $1${NC}"
-}
-
-print_warning() {
-    echo -e "${YELLOW}⚠️  $1${NC}"
-}
-
+# Print a plain detail line
 print_info() {
-    echo -e "${BLUE}ℹ️  $1${NC}"
+    printf '%s\n' "$1"
 }
 
-print_error() {
-    echo -e "${RED}❌ $1${NC}"
-}
-
-print_section() {
-    echo -e "${BLUE}$1${NC}"
-}
-
-run_cmd() {
-    echo -e "${YELLOW}$ $*${NC}"
-    "$@"
+# Print an indented item, optionally in the colour $2
+print_item() {
+    printf '  %s%s%s\n' "${2:-}" "$1" "$NC"
 }
 
 # Check if Kueue is installed
@@ -97,8 +141,7 @@ delete_resources() {
             local name="$namespace_or_name"
         fi
 
-        echo -e "${BLUE}   - Deleting $resource_type $name...${NC}"
-        kubectl delete "$resource_type" "$name" ${ns_arg:+$ns_arg} --ignore-not-found=true --timeout=20s
+        run_cmd kubectl delete "$resource_type" "$name" ${ns_arg:+$ns_arg} --ignore-not-found=true --timeout=20s
     done
 }
 
@@ -107,7 +150,7 @@ force_delete_resources() {
     local resource_type="$1"
     local namespace_flag="$2"
 
-    echo -e "${YELLOW}$ kubectl get $resource_type${namespace_flag:+ $namespace_flag} --no-headers${NC}"
+    print_command "kubectl get $resource_type${namespace_flag:+ $namespace_flag} --no-headers"
     kubectl get "$resource_type" ${namespace_flag:+$namespace_flag} --no-headers 2>/dev/null | while read -r namespace_or_name name_or_rest rest; do
         if [[ "$namespace_flag" == "-A" ]]; then
             local ns_arg="-n $namespace_or_name"
@@ -117,9 +160,9 @@ force_delete_resources() {
             local name="$namespace_or_name"
         fi
 
-        echo -e "${YELLOW}$ kubectl patch $resource_type $name${ns_arg:+ $ns_arg} --type merge --patch '{\"metadata\":{\"finalizers\":[]}}'${NC}"
+        print_command "kubectl patch $resource_type $name${ns_arg:+ $ns_arg} --type merge --patch '{\"metadata\":{\"finalizers\":[]}}'"
         kubectl patch "$resource_type" "$name" ${ns_arg:+$ns_arg} --type merge --patch '{"metadata":{"finalizers":[]}}' 2>/dev/null || true
-        echo -e "${YELLOW}$ kubectl delete $resource_type $name${ns_arg:+ $ns_arg} --force --grace-period=0 --ignore-not-found=true${NC}"
+        print_command "kubectl delete $resource_type $name${ns_arg:+ $ns_arg} --force --grace-period=0 --ignore-not-found=true"
         kubectl delete "$resource_type" "$name" ${ns_arg:+$ns_arg} --force --grace-period=0 --ignore-not-found=true 2>/dev/null || true
     done
 }
@@ -139,16 +182,16 @@ count_and_display_resources() {
     count=$(echo "$raw_count" | tr -d '[:space:]')
 
     if [ "$count" -gt 0 ]; then
-        echo -e "${BLUE} - $display_name ($count found):${NC}"
+        print_info "$display_name ($count found):"
         kubectl get "$resource_type" ${namespace_flag:+$namespace_flag} --no-headers 2>/dev/null | while read -r line; do
-            echo -e "${YELLOW}   • $line${NC}"
+            print_item "$line"
         done
         return 0 # Success - resources found
     else
         if [ "$absence_style" = "info" ]; then
             print_info "No $display_name found"
         else
-            print_status "No $display_name found"
+            print_success "No $display_name found"
         fi
         return 1 # No resources found
     fi
@@ -159,9 +202,9 @@ verify_kueue_resources() {
     local mode="$1" # "check" or "final"
 
     if [ "$mode" = "final" ]; then
-        print_section "⚙️  Final verification of Kueue resources..."
+        print_heading "Final verification of Kueue resources..."
     else
-        print_section "⚙️  Checking Kueue resources..."
+        print_heading "Checking Kueue resources..."
     fi
 
     local has_resources=false
@@ -194,11 +237,11 @@ verify_kueue_resources() {
 # Install Kueue
 install_kueue() {
     if is_kueue_installed; then
-        print_status "Kueue is already installed"
+        print_success "Kueue is already installed"
         return 0
     fi
 
-    print_section "⚙️  Installing Kueue..."
+    print_heading "Installing Kueue..."
     run_cmd helm install kueue oci://registry.k8s.io/kueue/charts/kueue \
         --version=0.17.0 \
         --namespace kueue-system \
@@ -223,7 +266,7 @@ install_kueue() {
     # Wait for the cert-rotator to patch the CRD conversion webhook caBundle.
     # The webhook fails with "x509: unknown authority" until the
     # cert-rotator updates the CRD spec.
-    print_section "⚙️  Waiting for webhook certificates to propagate..."
+    print_heading "Waiting for webhook certificates to propagate..."
     local timeout=60
     local count=0
     until kubectl get crd clusterqueues.kueue.x-k8s.io \
@@ -243,7 +286,7 @@ install_kueue() {
 
     # Use `check_crds_installed "false"` to verify installation
     if check_crds_installed "check"; then
-        print_status "Kueue installed successfully"
+        print_success "Kueue installed successfully"
     else
         print_error "Kueue was installed, but some CRDs are missing. Please run '$0 remove' and try installing again."
     fi
@@ -256,11 +299,11 @@ configure_kueue() {
         return 1
     fi
 
-    print_section "⚙️  Applying Kueue resource manifests..."
+    print_heading "Applying Kueue resource manifests..."
     print_info "Batch : ${BATCH_CPU} CPU | ${BATCH_MEMORY} memory"
     print_info "Job   : ${JOB_CPU} CPU | ${JOB_MEMORY} memory"
 
-    echo -e "${YELLOW}$ kubectl apply -f -${NC}"
+    print_command "kubectl apply -f -"
     cat <<EOF | kubectl apply -f -
 ---
 apiVersion: kueue.x-k8s.io/v1beta2
@@ -320,7 +363,7 @@ EOF
     print_info "ClusterQueue, LocalQueue, and ResourceFlavor applied"
     sleep 2
     verify_kueue_resources "check"
-    print_status "Kueue resources verified"
+    print_success "Kueue resources verified"
 }
 
 # Handle workload removal/preservation
@@ -328,7 +371,7 @@ remove_workloads() {
     local workload_count
     workload_count=$(kubectl get workloads.kueue.x-k8s.io -A --no-headers 2>/dev/null | wc -l)
 
-    print_section "⚙️  Removing active Kueue workloads and associated jobs..."
+    print_heading "Removing active Kueue workloads and associated jobs..."
 
     if [ "$workload_count" -gt 0 ]; then
         print_info "Found $workload_count workload(s), removing workloads and their parent jobs..."
@@ -398,7 +441,7 @@ remove_workloads() {
             # Force delete any remaining Kueue jobs
             kubectl get jobs -A -o json 2>/dev/null | jq -r '.items[] | select(.metadata.labels["kueue.x-k8s.io/queue-name"] != null or .metadata.annotations["kueue.x-k8s.io/queue-name"] != null) | "\(.metadata.namespace) \(.metadata.name)"' | while read -r namespace job_name; do
                 if [ -n "$namespace" ] && [ -n "$job_name" ]; then
-                    echo -e "${BLUE}   - Force deleting Job $job_name in namespace $namespace...${NC}"
+                    print_info "Force deleting Job $job_name in namespace $namespace..."
                     kubectl patch job "$job_name" -n "$namespace" --type merge --patch '{"metadata":{"finalizers":[]}}' 2>/dev/null || true
                     kubectl delete job "$job_name" -n "$namespace" --force --grace-period=0 --ignore-not-found=true 2>/dev/null || true
                 fi
@@ -430,13 +473,13 @@ remove_workloads() {
 
 # Remove Kueue resources (queues, flavors, etc.)
 remove_kueue_resources() {
-    print_section "⚙️  Removing LocalQueues..."
+    print_heading "Removing LocalQueues..."
     force_delete_resources "localqueues.kueue.x-k8s.io" "-A"
 
-    print_section "⚙️  Removing ClusterQueues..."
+    print_heading "Removing ClusterQueues..."
     force_delete_resources "clusterqueues.kueue.x-k8s.io" ""
 
-    print_section "⚙️  Removing ResourceFlavors..."
+    print_heading "Removing ResourceFlavors..."
     force_delete_resources "resourceflavors.kueue.x-k8s.io" ""
 
     print_info "Kueue resources removed"
@@ -449,8 +492,10 @@ remove_kueue_installation() {
         return 0
     fi
 
-    print_section "⚙️  Uninstalling Kueue..."
-    if ! run_cmd helm uninstall kueue -n kueue-system --wait --timeout 10s; then
+    print_heading "Uninstalling Kueue..."
+    # Announce the command here, as a timeout is handled below.
+    print_command helm uninstall kueue -n kueue-system --wait --timeout 10s
+    if ! helm uninstall kueue -n kueue-system --wait --timeout 10s; then
         # Check if error was a timeout
         if helm status kueue -n kueue-system >/dev/null 2>&1; then
             print_warning "Helm uninstall timed out, retrying again..."
@@ -461,12 +506,12 @@ remove_kueue_installation() {
         fi
     fi
 
-    print_section "⚙️  Removing Kueue namespace..."
+    print_heading "Removing Kueue namespace..."
     force_delete_resources "namespace" "kueue-system"
 
     # Wait for Kueue CRDs to be fully deleted. If stuck (e.g. finalizer not
     # cleared due to conversion webhook being gone), force-remove finalizers.
-    print_section "⚙️  Waiting for Kueue CRDs to be fully deleted..."
+    print_heading "Waiting for Kueue CRDs to be fully deleted..."
     local kueue_crds
     kueue_crds=$(kubectl get crd -o name 2>/dev/null | grep kueue.x-k8s.io || true)
     for crd in $kueue_crds; do
@@ -486,7 +531,7 @@ remove_kueue_installation() {
 
 # Main remove function with granular options
 remove_kueue() {
-    print_section "⚙️  Removing Kueue components..."
+    print_heading "Removing Kueue components..."
 
     # Determine what to remove based on flags
     local should_remove_workloads=$REMOVE_WORKLOADS
@@ -534,7 +579,7 @@ remove_kueue() {
         fi
     fi
 
-    print_status "Kueue removal completed"
+    print_success "Kueue removal completed"
 }
 
 handle_remove() {
@@ -563,9 +608,9 @@ handle_remove() {
     fi
 
     # Build component list
-    [ "$will_remove_resources" = "true" ] && components="${components}\n  • Kueue resources (queues, flavors)"
-    [ "$will_remove_kueue" = "true" ] && components="${components}\n  • Kueue installation (Helm chart and namespace)"
-    [ "$will_remove_workloads" = "true" ] && components="${components}\n  • Workloads"
+    [ "$will_remove_resources" = "true" ] && components="${components}\n  Kueue resources (queues, flavors)"
+    [ "$will_remove_kueue" = "true" ] && components="${components}\n  Kueue installation (Helm chart and namespace)"
+    [ "$will_remove_workloads" = "true" ] && components="${components}\n  Workloads"
 
     echo -e "$confirm_msg$components"
     echo ""
@@ -589,7 +634,7 @@ check_crds_installed() {
             local version
             version=$(kubectl get crd "$crd" -o jsonpath='{.spec.versions[0].name}' 2>/dev/null || echo "unknown")
             if [ "$print_output" = "true" ]; then
-                print_status "$crd (version: $version)"
+                print_success "$crd (version: $version)"
             fi
             ((crd_count++))
         else
@@ -608,16 +653,16 @@ check_crds_installed() {
 
 # Status check for Kueue
 status_kueue() {
-    print_section "🔍 Kueue Status Report"
+    print_heading "Kueue Status Report"
     echo ""
 
     # Check if Kueue is enabled in values.yaml
-    print_section "🔍 Configuration Check"
+    print_heading "Configuration Check"
     local values_file="helm/reana/values.yaml"
     local kueue_enabled_in_config=false
     if [[ -f "$values_file" ]]; then
         if grep -q "kueue:" "$values_file" && grep -A1 "kueue:" "$values_file" | grep -q "enabled: true"; then
-            print_status "Kueue is enabled in values.yaml"
+            print_success "Kueue is enabled in values.yaml"
             kueue_enabled_in_config=true
         else
             print_warning "Kueue is not enabled in values.yaml"
@@ -628,9 +673,9 @@ status_kueue() {
     echo ""
 
     # Check Kueue installation
-    print_section "🔍 Installation Status"
+    print_heading "Installation Status"
     if is_kueue_installed; then
-        print_status "Kueue is installed"
+        print_success "Kueue is installed"
 
         # Check Helm release info
         if helm list -n kueue-system | grep -q kueue; then
@@ -645,9 +690,9 @@ status_kueue() {
         print_info "Pod status in kueue-system:"
         kubectl get pods -n kueue-system --no-headers 2>/dev/null | while read -r name ready status age; do
             if [[ "$status" == "Running" ]]; then
-                echo -e "${GREEN}   ✅ $name: $status ($ready ready)${NC}"
+                print_item "$name: $status ($ready ready)" "$GREEN"
             else
-                echo -e "${YELLOW}   ⚠️  $name: $status ($ready ready)${NC}"
+                print_item "$name: $status ($ready ready)" "$YELLOW"
             fi
         done
     else
@@ -656,23 +701,23 @@ status_kueue() {
     echo ""
 
     # Check CRDs
-    print_section "🔍 Custom Resource Definitions (CRDs)"
+    print_heading "Custom Resource Definitions (CRDs)"
     if check_crds_installed "true"; then
-        print_status "All Kueue CRDs are present"
+        print_success "All Kueue CRDs are present"
     else
         print_warning "Some Kueue CRDs are missing"
     fi
     echo ""
 
     # Check ResourceFlavors
-    print_section "🔍 ResourceFlavors"
+    print_heading "ResourceFlavors"
     local rf_count
     rf_count=$(kubectl get resourceflavors.kueue.x-k8s.io --no-headers 2>/dev/null | wc -l)
 
     if [ "$rf_count" -gt 0 ]; then
         print_info "Found $rf_count ResourceFlavor(s):"
         kubectl get resourceflavors.kueue.x-k8s.io --no-headers 2>/dev/null | while read -r name age; do
-            echo -e "${BLUE}   • $name (age: $age)${NC}"
+            print_item "$name (age: $age)"
         done
     else
         print_warning "No ResourceFlavors found"
@@ -680,21 +725,21 @@ status_kueue() {
     echo ""
 
     # Check ClusterQueues
-    print_section "🔍 ClusterQueues"
+    print_heading "ClusterQueues"
     local cq_count
     cq_count=$(kubectl get clusterqueues.kueue.x-k8s.io --no-headers 2>/dev/null | wc -l)
 
     if [ "$cq_count" -gt 0 ]; then
         print_info "Found $cq_count ClusterQueue(s):"
         kubectl get clusterqueues.kueue.x-k8s.io -o custom-columns="NAME:.metadata.name,COHORT:.spec.cohort,PENDING:.status.pendingWorkloads,ADMITTED:.status.admittedWorkloads" --no-headers 2>/dev/null | while read -r line; do
-            echo -e "${BLUE}   • $line${NC}"
+            print_item "$line"
         done
 
         # Show resource quotas for each ClusterQueue
         echo ""
         print_info "Resource quotas per ClusterQueue:"
         kubectl get clusterqueues.kueue.x-k8s.io -o json 2>/dev/null | jq -r '.items[] | "\(.metadata.name): " + (.spec.resourceGroups[0].flavors[0].resources | map("\(.name)=\(.nominalQuota)") | join(", "))' | while read -r line; do
-            echo -e "${NC}   📊 $line${NC}"
+            print_item "$line"
         done
     else
         print_warning "No ClusterQueues found"
@@ -702,14 +747,14 @@ status_kueue() {
     echo ""
 
     # Check LocalQueues
-    print_section "🔍 LocalQueues"
+    print_heading "LocalQueues"
     local lq_count
     lq_count=$(kubectl get localqueues.kueue.x-k8s.io -A --no-headers 2>/dev/null | wc -l)
 
     if [ "$lq_count" -gt 0 ]; then
         print_info "Found $lq_count LocalQueue(s):"
         kubectl get localqueues.kueue.x-k8s.io -A -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLUSTERQUEUE:.spec.clusterQueue,PENDING:.status.pendingWorkloads,ADMITTED:.status.admittedWorkloads" --no-headers 2>/dev/null | while read -r line; do
-            echo -e "${BLUE}   • $line${NC}"
+            print_item "$line"
         done
     else
         print_warning "No LocalQueues found"
@@ -717,7 +762,7 @@ status_kueue() {
     echo ""
 
     # Check active Workloads
-    print_section "🔍 Active Workloads"
+    print_heading "Active Workloads"
     local workload_count
     workload_count=$(kubectl get workloads.kueue.x-k8s.io -A --no-headers 2>/dev/null | wc -l)
 
@@ -725,9 +770,9 @@ status_kueue() {
         print_info "Found $workload_count active workload(s):"
         kubectl get workloads.kueue.x-k8s.io -A -o custom-columns="NAMESPACE:.metadata.namespace,NAME:.metadata.name,QUEUE:.spec.queueName,ADMITTED:.status.conditions[?(@.type=='Admitted')].status" --no-headers 2>/dev/null | while read -r line; do
             if [[ "$line" == *"True"* ]]; then
-                echo -e "${GREEN}   ✅ $line${NC}"
+                print_item "$line" "$GREEN"
             else
-                echo -e "${YELLOW}   ⏳ $line${NC}"
+                print_item "$line" "$YELLOW"
             fi
         done
     else
@@ -736,7 +781,7 @@ status_kueue() {
     echo ""
 
     # Check Kueue-managed Jobs
-    print_section "🔍 Kueue-managed Jobs"
+    print_heading "Kueue-managed Jobs"
     local kueue_jobs
     kueue_jobs=$(kubectl get jobs -A -o json 2>/dev/null | jq -r '.items[] | select(.metadata.labels["kueue.x-k8s.io/queue-name"] != null or .metadata.annotations["kueue.x-k8s.io/queue-name"] != null)' 2>/dev/null | jq -s length 2>/dev/null || echo "0")
 
@@ -744,11 +789,11 @@ status_kueue() {
         print_info "Found $kueue_jobs Kueue-managed job(s):"
         kubectl get jobs -A -o json 2>/dev/null | jq -r '.items[] | select(.metadata.labels["kueue.x-k8s.io/queue-name"] != null or .metadata.annotations["kueue.x-k8s.io/queue-name"] != null) | "\(.metadata.namespace) \(.metadata.name) \(.metadata.labels["kueue.x-k8s.io/queue-name"] // .metadata.annotations["kueue.x-k8s.io/queue-name"] // "N/A") \(.status.conditions[-1].type // "Unknown")"' 2>/dev/null | while read -r namespace name queue status; do
             if [[ "$status" == "Complete" ]]; then
-                echo -e "${GREEN}   ✅ $namespace/$name (queue: $queue, status: $status)${NC}"
+                print_item "$namespace/$name (queue: $queue, status: $status)" "$GREEN"
             elif [[ "$status" == "Failed" ]]; then
-                echo -e "${RED}   ❌ $namespace/$name (queue: $queue, status: $status)${NC}"
+                print_item "$namespace/$name (queue: $queue, status: $status)" "$RED"
             else
-                echo -e "${YELLOW}   ⏳ $namespace/$name (queue: $queue, status: $status)${NC}"
+                print_item "$namespace/$name (queue: $queue, status: $status)" "$YELLOW"
             fi
         done
     else
@@ -757,20 +802,20 @@ status_kueue() {
     echo ""
 
     # Check recent Kueue events
-    print_section "🔍 Recent Kueue Events (last 10)"
+    print_heading "Recent Kueue Events (last 10)"
     local events
     events=$(kubectl get events -A --field-selector reason=Admitted,reason=QuotaReserved,reason=Preempted,reason=Evicted --sort-by='.lastTimestamp' 2>/dev/null | tail -10)
 
     if [[ -n "$events" && "$events" != *"No resources found"* ]]; then
         echo "$events" | while IFS= read -r line; do
             if [[ "$line" == *"LAST SEEN"* ]]; then
-                echo -e "${BLUE}$line${NC}"
+                printf '%s%s%s\n' "$BLUE" "$line" "$NC"
             elif [[ "$line" == *"Admitted"* ]]; then
-                echo -e "${GREEN}$line${NC}"
+                printf '%s%s%s\n' "$GREEN" "$line" "$NC"
             elif [[ "$line" == *"Preempted"* || "$line" == *"Evicted"* ]]; then
-                echo -e "${RED}$line${NC}"
+                printf '%s%s%s\n' "$RED" "$line" "$NC"
             else
-                echo -e "${YELLOW}$line${NC}"
+                printf '%s%s%s\n' "$YELLOW" "$line" "$NC"
             fi
         done
     else
@@ -779,7 +824,7 @@ status_kueue() {
     echo ""
 
     # Summary
-    print_section "🔍 Summary"
+    print_heading "Summary"
     if is_kueue_installed; then
         local rf_count cq_count lq_count wl_count
         rf_count=$(kubectl get resourceflavors.kueue.x-k8s.io --no-headers 2>/dev/null | wc -l || echo 0)
@@ -796,7 +841,7 @@ status_kueue() {
 
         if [ "$rf_count" -gt 0 ] && [ "$cq_count" -gt 0 ] && [ "$lq_count" -gt 0 ]; then
             if $kueue_enabled_in_config; then
-                print_status "Kueue is installed, enabled in config, and configured with $rf_count ResourceFlavor(s), $cq_count ClusterQueue(s), and $lq_count LocalQueue(s)"
+                print_success "Kueue is installed, enabled in config, and configured with $rf_count ResourceFlavor(s), $cq_count ClusterQueue(s), and $lq_count LocalQueue(s)"
             else
                 print_warning "Kueue is installed and configured but NOT enabled in values.yaml so Kueue will not be used. Enable it and redeploy your cluster to use Kueue."
             fi
@@ -811,7 +856,7 @@ status_kueue() {
         fi
     else
         print_error "Kueue is not installed"
-        print_info "Run '$0 install' to install Kueue"
+        print_info "Run '$0 install' to install Kueue" >&2
     fi
 }
 
@@ -819,20 +864,18 @@ status_kueue() {
 monitor_kueue() {
     while true; do
         clear
-        echo "========================================"
-        echo "  KUEUE WORKLOAD MONITORING - $(date +%H:%M:%S)"
-        echo "========================================"
+        print_heading "Kueue workload monitoring at $(date -u +%Y-%m-%dT%H:%M:%SZ)"
         echo
-        echo "=== Kueue Workloads ==="
+        print_heading "Kueue workloads"
         kubectl get workloads.kueue.x-k8s.io -A 2>/dev/null || echo "No workloads found"
         echo
-        echo "=== Jobs with Kueue Labels/Annotations ==="
+        print_heading "Jobs with Kueue labels or annotations"
         kubectl get jobs -A -o json 2>/dev/null | jq -r '.items[] | select(.metadata.labels["kueue.x-k8s.io/queue-name"] != null or .metadata.annotations["kueue.x-k8s.io/queue-name"] != null) | "\(.metadata.namespace)\t\(.metadata.name)\t\(.metadata.labels["kueue.x-k8s.io/queue-name"] // .metadata.annotations["kueue.x-k8s.io/queue-name"] // "N/A")"' 2>/dev/null || echo "No Kueue-managed jobs"
         echo
-        echo "=== Queue Status ==="
+        print_heading "Queue status"
         kubectl get localqueues.kueue.x-k8s.io,clusterqueues.kueue.x-k8s.io -A 2>/dev/null || echo "No queue resources found"
         echo
-        echo "=== Recent Events (Kueue-related) ==="
+        print_heading "Recent Kueue events"
         kubectl get events -A --field-selector reason=Admitted,reason=QuotaReserved,reason=Preempted --sort-by='.lastTimestamp' 2>/dev/null | tail -5
         sleep "${MONITOR_REFRESH_INTERVAL_SECS}s"
     done
@@ -883,8 +926,8 @@ validate_memory() {
 
     if [[ ! "$value" =~ ^[0-9]+(\.[0-9]+)?(E|P|T|G|M|K|Ei|Pi|Ti|Gi|Mi|Ki)?$ ]]; then
         print_error "$param_name must be in valid Kubernetes format"
-        echo "  Valid examples: '1Gi', '512Mi', '2Ti', '1000000000' (bytes), '129e6' (bytes)"
-        echo "  Supported units: E, P, T, G, M, K | OR | Ei, Pi, Ti, Gi, Mi, Ki"
+        echo "  Valid examples: '1Gi', '512Mi', '2Ti', '1000000000' (bytes), '129e6' (bytes)" >&2
+        echo "  Supported units: E, P, T, G, M, K | OR | Ei, Pi, Ti, Gi, Mi, Ki" >&2
         return 1
     fi
 
@@ -1019,7 +1062,8 @@ usage() {
 
 # Parse command and options
 if [[ $# -eq 0 ]]; then
-    usage
+    print_error "Missing command."
+    usage >&2
     exit 1
 fi
 
@@ -1149,7 +1193,7 @@ while [[ $# -gt 0 ]]; do
         ;;
     *)
         print_error "Unknown option: $1"
-        echo "Use '--help' to see available options for the '$COMMAND' command"
+        echo "Use '--help' to see available options for the '$COMMAND' command" >&2
         exit 1
         ;;
     esac
@@ -1164,9 +1208,9 @@ fi
 
 # Exit if validation errors occurred
 if [[ $VALIDATION_ERRORS -eq 1 ]]; then
-    echo ""
-    echo "Please fix the validation errors above and try again."
-    echo "Use '$0 $COMMAND --help' to see available options."
+    echo "" >&2
+    echo "Please fix the validation errors above and try again." >&2
+    echo "Use '$0 $COMMAND --help' to see available options." >&2
     exit 1
 fi
 
@@ -1192,8 +1236,8 @@ help | h | --help | -h)
     ;;
 *)
     print_error "Unknown command: $COMMAND"
-    echo ""
-    usage
+    echo "" >&2
+    usage >&2
     exit 1
     ;;
 esac

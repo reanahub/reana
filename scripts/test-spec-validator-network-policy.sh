@@ -8,6 +8,62 @@
 
 set -euo pipefail
 
+# Output helpers shared by all REANA shell scripts; keep them identical.
+# shellcheck disable=SC2317,SC2329
+{
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then STDOUT_COLOUR=true; else STDOUT_COLOUR=false; fi
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then STDERR_COLOUR=true; else STDERR_COLOUR=false; fi
+
+    print_arrow() {
+        if [ "$STDOUT_COLOUR" = true ]; then
+            printf '\033[%s;1m==>\033[0m \033[1m%s\033[0m\n' "$1" "$2"
+        else
+            printf '==> %s\n' "$2"
+        fi
+    }
+
+    print_label() {
+        if [ "$STDERR_COLOUR" = true ]; then
+            printf '\033[%s;1m%s:\033[0m %s\n' "$1" "$2" "$3" >&2
+        else
+            printf '%s: %s\n' "$2" "$3" >&2
+        fi
+    }
+
+    print_heading() { print_arrow 34 "$*"; }
+    print_command() { print_arrow 32 "$*"; }
+    print_success() { printf '%s\n' "$*"; }
+    print_warning() { print_label 33 Warning "$*"; }
+    print_error() { print_label 31 Error "$*"; }
+
+    format_command() {
+        local arg display="" quote="'" escaped="'\\''"
+        for arg in "$@"; do
+            case $arg in
+            "{}") ;;
+            "" | *[!A-Za-z0-9_./=:,+@%-]*)
+                arg="'${arg//$quote/$escaped}'"
+                ;;
+            esac
+            display="$display $arg"
+        done
+        printf '%s' "${display# }"
+    }
+
+    # Not for shell functions (set -e does not apply inside them) or captured
+    # output (announce such commands with print_command instead).
+    run_cmd() {
+        local display status=0
+        display=$(format_command "$@")
+        print_command "$display"
+        "$@" || status=$?
+        if [ "$status" -ne 0 ]; then
+            print_error "Command \`$display\` exited with status $status."
+        fi
+        return "$status"
+    }
+}
+
 usage() {
     cat <<EOF
 Usage: $0 [namespace] [instance-name] [expect-public-egress]
@@ -48,6 +104,7 @@ if [ "${1:-}" = "-h" ] || [ "${1:-}" = "--help" ]; then
 fi
 
 if [ "$#" -gt 3 ]; then
+    print_error "Too many arguments."
     usage >&2
     exit 2
 fi
@@ -66,27 +123,27 @@ timeout_seconds=${REANA_NETWORK_POLICY_TEST_TIMEOUT:-60}
 case "${expect_public_egress}" in
 true | false) ;;
 *)
-    echo "Error: expect-public-egress must be 'true' or 'false'." >&2
+    print_error "expect-public-egress must be 'true' or 'false'."
     exit 2
     ;;
 esac
 
 case "${timeout_seconds}" in
 '' | *[!0-9]*)
-    echo "Error: REANA_NETWORK_POLICY_TEST_TIMEOUT must be an integer." >&2
+    print_error "REANA_NETWORK_POLICY_TEST_TIMEOUT must be an integer."
     exit 2
     ;;
 esac
 
 access_token=${REANA_ACCESS_TOKEN:-}
 if [ -z "${access_token}" ]; then
-    echo "Error: REANA_ACCESS_TOKEN is required." >&2
+    print_error "REANA_ACCESS_TOKEN is required."
     exit 2
 fi
 
 for required_command in kubectl curl grep zip; do
     if ! command -v "${required_command}" >/dev/null 2>&1; then
-        echo "Error: required command '${required_command}' was not found." >&2
+        print_error "required command '${required_command}' was not found."
         exit 2
     fi
 done
@@ -105,7 +162,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-echo "Preparing validator NetworkPolicy in namespace '${kubernetes_namespace}'..."
+print_heading "Preparing validator NetworkPolicy in namespace '${kubernetes_namespace}'..."
 
 cat >"${temporary_directory}/reana.yaml" <<'EOF'
 version: 0.9.0
@@ -135,7 +192,7 @@ validation_status=$(curl --silent --show-error --insecure \
 if [ "${validation_status}" != "200" ] ||
     ! grep -Eq '"valid"[[:space:]]*:[[:space:]]*true' \
         "${temporary_directory}/validation-response.json"; then
-    echo "Error: could not reconcile the validator policy through validation." >&2
+    print_error "could not reconcile the validator policy through validation."
     echo "HTTP status: ${validation_status}" >&2
     cat "${temporary_directory}/validation-response.json" >&2
     exit 1
@@ -143,7 +200,7 @@ fi
 
 if ! kubectl -n "${kubernetes_namespace}" get networkpolicy \
     "${policy_name}" >/dev/null; then
-    echo "Error: NetworkPolicy '${policy_name}' was not created." >&2
+    print_error "NetworkPolicy '${policy_name}' was not created."
     exit 1
 fi
 
@@ -152,7 +209,7 @@ policy_selector=$(kubectl -n "${kubernetes_namespace}" get networkpolicy \
     -o go-template='{{len .spec.podSelector.matchLabels}}|{{index .spec.podSelector.matchLabels "app"}}|{{index .spec.podSelector.matchLabels "reana_workflow_mode"}}|{{index .spec.podSelector.matchLabels "app.kubernetes.io/instance"}}')
 expected_policy_selector="3|reana-run-validation|spec-validation|${instance_name}"
 if [ "${policy_selector}" != "${expected_policy_selector}" ]; then
-    echo "Error: NetworkPolicy '${policy_name}' has an unexpected pod selector." >&2
+    print_error "NetworkPolicy '${policy_name}' has an unexpected pod selector."
     echo "Expected: ${expected_policy_selector}" >&2
     echo "Actual:   ${policy_selector}" >&2
     exit 1
@@ -168,7 +225,7 @@ cluster_pod_port=$(kubectl -n "${kubernetes_namespace}" get service \
     "${service_name}" -o jsonpath='{.spec.ports[0].targetPort}')
 
 if [ -z "${cluster_pod_ip}" ]; then
-    echo "Error: no backing pod was found for Service '${service_name}'." >&2
+    print_error "no backing pod was found for Service '${service_name}'."
     exit 1
 fi
 
@@ -293,7 +350,7 @@ EOF
 if ! kubectl -n "${kubernetes_namespace}" get pod \
     -l "app=reana-run-validation,reana_workflow_mode=spec-validation,app.kubernetes.io/instance=${instance_name}" \
     -o name | grep -Fxq "pod/${probe_pod_name}"; then
-    echo "Error: NetworkPolicy selector does not select probe pod '${probe_pod_name}'." >&2
+    print_error "NetworkPolicy selector does not select probe pod '${probe_pod_name}'."
     exit 1
 fi
 
@@ -304,19 +361,19 @@ while [ "${SECONDS}" -lt "${deadline}" ]; do
     case "${probe_phase}" in
     Succeeded)
         kubectl -n "${kubernetes_namespace}" logs "${probe_pod_name}"
-        echo "Success: validator NetworkPolicy behavior matches the deployment."
+        print_success "Validator NetworkPolicy behaviour matches the deployment."
         exit 0
         ;;
     Failed)
-        kubectl -n "${kubernetes_namespace}" logs "${probe_pod_name}" || true
-        echo "Error: validator NetworkPolicy probe failed." >&2
+        kubectl -n "${kubernetes_namespace}" logs "${probe_pod_name}" >&2 || true
+        print_error "validator NetworkPolicy probe failed."
         exit 1
         ;;
     esac
     sleep 1
 done
 
-kubectl -n "${kubernetes_namespace}" logs "${probe_pod_name}" || true
+kubectl -n "${kubernetes_namespace}" logs "${probe_pod_name}" >&2 || true
 kubectl -n "${kubernetes_namespace}" describe pod "${probe_pod_name}" >&2 || true
-echo "Error: validator NetworkPolicy probe timed out." >&2
+print_error "validator NetworkPolicy probe timed out."
 exit 1

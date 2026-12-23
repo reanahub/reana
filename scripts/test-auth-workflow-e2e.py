@@ -20,6 +20,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import shutil
 import subprocess
 import sys
@@ -32,6 +33,47 @@ import urllib3
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMINAL_WORKFLOW_STATES = {"finished", "failed", "stopped", "deleted"}
+
+
+def _styled(stream, codes, text):
+    """Return text with the given SGR codes if the stream is a terminal."""
+    if os.environ.get("NO_COLOR") or not stream.isatty():
+        return text
+    return f"\033[{codes}m{text}\033[0m"
+
+
+def print_arrow(colour, message):
+    """Print a heading with an arrow of the given colour."""
+    arrow = _styled(sys.stdout, f"1;{colour}", "==>")
+    first_line, newline, rest = message.partition("\n")
+    title = _styled(sys.stdout, "1", first_line)
+    print(f"{arrow} {title}{newline}{rest}", flush=True)
+
+
+def print_heading(message):
+    """Print a step as a blue heading."""
+    print_arrow(34, message)
+
+
+def print_command(command):
+    """Print a command as a green heading, quoted for pasting into a shell."""
+    print_arrow(32, shlex.join(map(str, command)))
+
+
+def print_label(colour, label, message):
+    """Print a labelled problem on standard error."""
+    styled_label = _styled(sys.stderr, f"1;{colour}", f"{label}:")
+    print(f"{styled_label} {message}", file=sys.stderr)
+
+
+def print_warning(message):
+    """Print a warning on standard error."""
+    print_label(33, "Warning", message)
+
+
+def print_error(message):
+    """Print an error on standard error."""
+    print_label(31, "Error", message)
 
 
 class LoginFormParser(html.parser.HTMLParser):
@@ -70,11 +112,11 @@ class E2E:
         self.required_role = None
 
     def log(self, message):
-        print(f"\n==> {message}", flush=True)
+        print_heading(message)
 
     def run(self, command, *, cwd=None, env=None, check=True, sensitive=False):
         if not sensitive:
-            print("  $ " + " ".join(map(str, command)), flush=True)
+            print_command(command)
         result = subprocess.run(
             list(map(str, command)),
             cwd=cwd,
@@ -88,13 +130,15 @@ class E2E:
             # failure message too, not just the pre-execution echo above --
             # a caller passing sensitive=True is asking for the whole
             # command to be redacted, not merely its happy-path logging.
-            command_description = (
-                "<redacted sensitive command>"
-                if sensitive
-                else " ".join(map(str, command))
-            )
+            # Its output may echo the secret too, so leave it out as well.
+            if sensitive:
+                raise RuntimeError(
+                    "Command <redacted sensitive command> exited with status "
+                    f"{result.returncode}."
+                )
             raise RuntimeError(
-                f"Command failed ({result.returncode}): {command_description}\n"
+                f"Command `{shlex.join(map(str, command))}` exited with status "
+                f"{result.returncode}.\n"
                 f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             )
         return result
@@ -326,7 +370,7 @@ class E2E:
         while time.monotonic() < deadline:
             result = self.client("status", "-w", self.workflow, "--json")
             status = self.parse_status(result.stdout)["status"]
-            print(f"  workflow status: {status}", flush=True)
+            print(f"Workflow status: {status}", flush=True)
             if wanted and status == wanted:
                 return status
             if status in TERMINAL_WORKFLOW_STATES:
@@ -436,7 +480,7 @@ class E2E:
         primary_id = self.create_keycloak_user(self.primary_email, with_role=True)
         denied_id = self.create_keycloak_user(self.denied_email, with_role=False)
 
-        self.log("Checking role-first provisioning and normal BFF login")
+        self.log("Checking role-first provisioning")
         denied_session, _ = self.browser_login(self.denied_email)
         denied = self.api("/api/you", session=denied_session, expected=403).json()
         if denied.get("code") != "access_not_granted":
@@ -447,6 +491,7 @@ class E2E:
         self.api("/api/you", session=allowed_session)
         self.assert_user_exists(self.denied_email, expected=True)
 
+        self.log("Checking normal BFF login")
         primary_session, self.access_token = self.browser_login(self.primary_email)
         identity = self.api("/api/you", session=primary_session).json()
         if identity.get("email") != self.primary_email:
@@ -536,8 +581,6 @@ class E2E:
         restored_session, _ = self.browser_login(self.primary_email)
         self.api("/api/you", session=restored_session)
 
-        self.log("End-to-end auth and workflow checks passed")
-
     def cleanup(self):
         errors = []
         if self.workflow and self.access_token:
@@ -547,7 +590,6 @@ class E2E:
                     "-w",
                     self.workflow,
                     "--include-workspace",
-                    check=False,
                 )
             except Exception as error:  # noqa: BLE001 - best-effort cleanup
                 errors.append(str(error))
@@ -557,8 +599,8 @@ class E2E:
                     self.kcadm("delete", f"users/{user_id}", "-r", self.realm)
                 except Exception as error:  # noqa: BLE001 - best-effort cleanup
                     errors.append(str(error))
-        if errors:
-            print("Cleanup warnings:\n" + "\n".join(errors), file=sys.stderr)
+        for error in errors:
+            print_warning(f"Cleanup failed: {error}")
 
 
 def parse_args():
@@ -633,9 +675,14 @@ def main():
     args = parse_args()
     runner = E2E(args)
     try:
-        runner.run_all()
-    finally:
-        runner.cleanup()
+        try:
+            runner.run_all()
+        finally:
+            runner.cleanup()
+    except RuntimeError as error:
+        print_error(error)
+        sys.exit(1)
+    print("All checks passed.", flush=True)
 
 
 if __name__ == "__main__":
