@@ -17,7 +17,12 @@ import sysconfig
 import click
 
 from reana.config import CLIENT_FLAVOUR_EXECUTABLES, REPO_LIST_CLIENT
-from reana.reana_dev.utils import get_srcdir, run_command
+from reana.reana_dev.utils import (
+    display_error,
+    display_warning,
+    get_srcdir,
+    run_command,
+)
 
 
 @click.group()
@@ -28,10 +33,9 @@ def client_commands():
 def get_scripts_dir():
     """Return the scripts directory of the environment running ``reana-dev``."""
     if sys.prefix == sys.base_prefix:
-        click.secho(
-            "[ERROR] `reana-dev` is not running inside a virtual environment. "
-            "Please activate the `reana` virtual environment first.",
-            fg="red",
+        display_error(
+            "`reana-dev` is not running inside a virtual environment. "
+            "Please activate the `reana` virtual environment first."
         )
         sys.exit(1)
     return Path(sysconfig.get_path("scripts"))
@@ -47,10 +51,9 @@ def _ensure_client_components_checked_out():
     for component in REPO_LIST_CLIENT:
         srcdir = get_srcdir(component)
         if not os.path.isdir(srcdir):
-            click.secho(
-                f"[ERROR] Expected client component '{component}' is not "
-                f"checked out at {srcdir}.",
-                fg="red",
+            display_error(
+                f"Expected client component '{component}' is not "
+                f"checked out at {srcdir}."
             )
             sys.exit(1)
 
@@ -78,11 +81,10 @@ def _install_go_clients(scripts_dir):
         if is_component_go_package(component):
             missing_tools = get_missing_go_build_tools()
             if missing_tools:
-                click.secho(
-                    "[WARNING] Skipping Go client installation because these "
+                display_warning(
+                    "Skipping Go client installation because these "
                     f"build tools were not found: {', '.join(missing_tools)}. "
-                    "Install them and rerun `reana-dev client-install`.",
-                    fg="yellow",
+                    "Install them and rerun `reana-dev client-install`."
                 )
                 return
             executable = scripts_dir / CLIENT_FLAVOUR_EXECUTABLES["go"]
@@ -138,11 +140,10 @@ def client_uninstall():  # noqa: D301
     for component in REPO_LIST_CLIENT:
         if is_component_go_package(component):
             if not shutil.which("make"):
-                click.secho(
-                    "[WARNING] Skipping Go client removal because `make` was "
+                display_warning(
+                    "Skipping Go client removal because `make` was "
                     "not found. Any installed Go client binary remains. "
-                    "Install make and rerun `reana-dev client-uninstall`.",
-                    fg="yellow",
+                    "Install make and rerun `reana-dev client-uninstall`."
                 )
                 return
             run_command(

@@ -22,7 +22,8 @@ from reana.reana_dev.git import (
     git_push_to_origin,
 )
 from reana.reana_dev.utils import (
-    display_message,
+    display_error,
+    display_success,
     exclude_components_from_selection,
     get_docker_tag,
     get_srcdir,
@@ -116,10 +117,9 @@ def _check_if_missing_docker_releases(components: List[str]) -> None:
 
     if remaining_docker_releases:
         line_by_line_missing_releases = "\n".join(remaining_docker_releases)
-        click.secho(
+        display_error(
             "The following components are missing to be released:\n"
-            f"{line_by_line_missing_releases}",
-            fg="red",
+            f"{line_by_line_missing_releases}"
         )
         sys.exit(1)
 
@@ -139,9 +139,7 @@ def _upgrade_docker_images(file_path: str, new_docker_images: List[str]) -> None
     with open(file_path, "w") as f:
         f.write(file_content)
 
-    display_message(
-        f"Docker images in {file_path} successfully updated.", component="reana"
-    )
+    display_success(f"Docker images in {file_path} successfully updated.")
 
 
 def _replace_docker_images(content: str, images: List[str]) -> str:

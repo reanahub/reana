@@ -12,6 +12,7 @@ from __future__ import absolute_import, print_function
 
 import os
 from pathlib import Path
+import subprocess
 import sys
 from unittest.mock import call, patch
 
@@ -59,20 +60,14 @@ def test_shorten_component_name():
         assert name_short == shorten_component_name(name_long)
 
 
-def run_command_possibilities(command, component, return_output=False):
-    """Possible return values for run_command."""
+def run_command_possibilities(command, component, return_output=False, **kwargs):
+    """Possible return values for run_command.
+
+    The `test` command of the clients exits with a non-zero status when a
+    test fails, which `run_command` reports as `CalledProcessError`.
+    """
     if " test -w " in command and "cwl" in command:
-        return """
-        ==> Testing file "tests/cwl/log-messages.feature"...
-          -> ERROR: Scenario "-> SUCCESS: Writing SUCCESS in the scenario name should make no difference"
-          -> SUCCESS: Scenario "If one scenario fails, the whole test should fail"
-        """
-    elif " test -w " in command:
-        return """
-        ==> Testing file "tests/yadage/log-messages.feature"...
-          -> SUCCESS: Scenario "-> ERROR: Writing ERROR in the scenario name should make no difference"
-          -> SUCCESS: Scenario "If a different test fails, this one shouldn't"
-        """
+        raise subprocess.CalledProcessError(1, command)
     elif " status -w " in command:
         return "finished"
     return ""
@@ -90,13 +85,8 @@ def run_command_possibilities(command, component, return_output=False):
 @patch("reana.reana_dev.run.shutil.which")
 @patch(
     "reana.reana_dev.run.run_command",
-    side_effect=lambda command, component, return_output=False: (
-        """
-        ==> Testing file "tests/cwl/log-messages.feature"...
-          -> SUCCESS: Scenario "-> ERROR: Writing ERROR in the scenario name should make no difference"
-        """
-        if " test -w " in command
-        else "finished" if " status -w " in command else ""
+    side_effect=lambda command, component, return_output=False, **kwargs: (
+        "finished" if " status -w " in command else ""
     ),
 )
 @patch(
@@ -110,6 +100,7 @@ def test_run_example_check_only_passes(
     tmp_path,
     client_options,
     client_executable,
+    streams_runner,
 ):
     """Tests for run-example command with check-only flag, when all tests pass."""
     yaml_file = tmp_path / "reana-cwl.yaml"
@@ -119,7 +110,7 @@ def test_run_example_check_only_passes(
     mock_which.side_effect = lambda executable: (
         "/fake/client" if executable == client_executable else None
     )
-    runner = CliRunner(env={"REANA_SERVER_URL": "localhost"})
+    runner = streams_runner(env={"REANA_SERVER_URL": "localhost"})
     with runner.isolation():
         result = runner.invoke(
             reana_dev,
@@ -133,8 +124,13 @@ def test_run_example_check_only_passes(
                 *client_options,
             ],
         )
-        assert "1 passed" in result.output
-        assert "0 failed" in result.output
+        # The same command heads both the test matrix and the summary.
+        lines = result.stdout.splitlines()
+        headings = [lines[i - 1] for i, x in enumerate(lines) if x == "Test matrix:"]
+        assert len(headings) == 2 and headings[0] == headings[1]
+        assert headings[0].startswith("==> [reana] ")
+        assert result.stdout.endswith("\n\n1 passed\n")
+        assert result.stderr == ""
         assert result.exit_code == 0
         assert any(
             f"{client_executable} status" in invocation.args[0]
@@ -157,6 +153,7 @@ def test_run_example_check_only_one_fail_one_pass(
     mock_which,
     mock_ensure_client_login,
     tmp_path,
+    streams_runner,
 ):
     """Test for run-example command with check-only flag, and where one example fails and one passes."""
     cwl_yaml = tmp_path / "reana-cwl.yaml"
@@ -169,7 +166,7 @@ def test_run_example_check_only_one_fail_one_pass(
         )
     )
     env = {"REANA_SERVER_URL": "localhost"}
-    runner = CliRunner(env=env)
+    runner = streams_runner(env=env)
     with runner.isolation():
         result = runner.invoke(
             reana_dev,
@@ -184,9 +181,49 @@ def test_run_example_check_only_one_fail_one_pass(
                 "--check-only",
             ],
         )
-        assert "2 submitted" in result.output
-        assert "1 passed" in result.output
-        assert "1 failed: root6-roofit-cwl-kubernetes" in result.output
+        assert result.stdout.endswith("\n\n1 passed, 1 failed\n")
+        assert result.stderr.endswith(
+            "Error: Checks failed for workflow root6-roofit-cwl-kubernetes.\n"
+        )
+        assert result.exit_code == 2
+
+
+@patch("reana.reana_dev.run.ensure_client_login")
+@patch("reana.reana_dev.run.shutil.which", return_value="/fake/client")
+@patch(
+    "reana.reana_dev.run.run_command",
+    side_effect=lambda command, component, return_output=False, **kwargs: (
+        ("failed" if "-cwl-" in command else "running")
+        if " status -w " in command
+        else ""
+    ),
+)
+@patch("reana.reana_dev.run.get_example_reana_yaml_file_path")
+def test_run_example_check_only_reports_unfinished_and_failed_workflows(
+    mock_get_example_reana_yaml_file_path,
+    mock_run_command,
+    mock_which,
+    mock_ensure_client_login,
+    tmp_path,
+    streams_runner,
+):
+    """A failed and an unfinished workflow give a warning, then an error."""
+    yaml_file = tmp_path / "reana.yaml"
+    yaml_file.write_text("tests:\n  files:\n    - {file: output.txt}\n")
+    mock_get_example_reana_yaml_file_path.return_value = str(yaml_file)
+    runner = streams_runner(env={"REANA_SERVER_URL": "localhost"})
+    with runner.isolation():
+        result = runner.invoke(
+            reana_dev,
+            ["run-example", "-c", "r-d-r-roofit", "-w", "cwl", "-w", "yadage"]
+            + ["--check-only"],
+        )
+    assert result.stdout.endswith("\n\n1 failed, 1 running\n")
+    assert result.stderr == (
+        "Warning: Workflow root6-roofit-yadage-kubernetes is still running.\n"
+        "Error: Workflow root6-roofit-cwl-kubernetes failed.\n"
+    )
+    assert result.exit_code == 2
 
 
 @patch("reana.reana_dev.run.ensure_client_login")
@@ -231,8 +268,7 @@ def test_run_example_check_only_without_gherkin_tests(
                 "--check-only",
             ],
         )
-        assert "1 passed" in result.output
-        assert "0 failed" in result.output
+        assert result.output.endswith("\n\n1 passed\n")
         assert result.exit_code == 0
 
 
@@ -317,7 +353,7 @@ def test_client_install_skips_go_without_build_tools(tmp_path, missing_tools):
         if component != "reana-client-go"
     ]
     assert result.exit_code == 0
-    assert "[WARNING] Skipping Go client installation" in result.output
+    assert "Warning: Skipping Go client installation" in result.output
     assert f"build tools were not found: {', '.join(missing_tools)}" in result.output
     assert mock_run_command.call_args_list == [
         call(
@@ -432,7 +468,7 @@ def test_client_uninstall_skips_go_without_make(tmp_path):
         component for component in source_directories if component != "reana-client-go"
     ]
     assert result.exit_code == 0
-    assert "[WARNING] Skipping Go client removal" in result.output
+    assert "Warning: Skipping Go client removal" in result.output
     assert "Any installed Go client binary remains" in result.output
     assert go_executable.read_text() == "installed Go client"
     assert mock_run_command.call_args_list == [
@@ -769,7 +805,7 @@ def test_ensure_client_login_guides_initial_setup(monkeypatch, capsys, tmp_path)
         ensure_client_login(
             _make_stub_client(tmp_path, 'echo "No REANA server is configured"\nexit 1')
         )
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     assert "login --server https://localhost:30443\n" in output
     assert "add `--no-tls-verify` to the login command" in output
 
@@ -795,7 +831,7 @@ def test_ensure_client_login_noninteractive_shows_resume_commands(
     stub = _make_stub_client(tmp_path, 'echo "==> ERROR: please run login" >&2\nexit 1')
     with pytest.raises(SystemExit):
         ensure_client_login(stub, "https://localhost:30443")
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     assert "==> ERROR: please run login" in output
     assert f"{stub} login --server https://localhost:30443" in output
     assert (
@@ -845,7 +881,7 @@ def test_ensure_client_login_confirms_before_dropping_token(
     ensure_client_login(stub, "https://localhost:30443")
     assert len(confirmations) == 1
     assert "REANA_ACCESS_TOKEN" not in os.environ
-    assert "==> ERROR: HTTP 401" in capsys.readouterr().out
+    assert "==> ERROR: HTTP 401" in capsys.readouterr().err
 
 
 def test_ensure_client_login_keeps_token_when_declined(tmp_path, monkeypatch, capsys):
@@ -858,7 +894,7 @@ def test_ensure_client_login_keeps_token_when_declined(tmp_path, monkeypatch, ca
     with pytest.raises(SystemExit):
         ensure_client_login(stub, "https://localhost:30443")
     assert os.environ["REANA_ACCESS_TOKEN"] == "chosen-token"
-    assert "env -u REANA_ACCESS_TOKEN" in capsys.readouterr().out
+    assert "env -u REANA_ACCESS_TOKEN" in capsys.readouterr().err
 
 
 def test_ensure_client_login_reports_login_failure(tmp_path, monkeypatch, capsys):
@@ -869,7 +905,7 @@ def test_ensure_client_login_reports_login_failure(tmp_path, monkeypatch, capsys
     _pretend_interactive(monkeypatch)
     with pytest.raises(SystemExit):
         ensure_client_login(stub, "https://localhost:30443")
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     assert "Login did not succeed." in output
     assert "--server https://localhost:30443" in output
     assert "env -u" not in output
@@ -889,6 +925,64 @@ def test_ensure_client_login_reports_failing_confirmation(
     _pretend_interactive(monkeypatch)
     with pytest.raises(SystemExit):
         ensure_client_login(stub, "https://localhost:30443")
-    output = capsys.readouterr().out
+    output = capsys.readouterr().err
     assert "did not establish a working connection" in output
     assert "==> ERROR: HTTP 403 missing role" in output
+
+
+@pytest.mark.parametrize(
+    "seconds, expected", [(5, "5s"), (65, "1m 05s"), (3723, "1h 02m 03s")]
+)
+def test_format_duration(monkeypatch, seconds, expected):
+    """Durations are short and readable."""
+    from reana.reana_dev import run
+
+    monkeypatch.setattr(run.time, "monotonic", lambda: 1000.0 + seconds)
+    assert run._format_duration(1000.0) == expected
+
+
+@pytest.mark.parametrize(
+    "exception, expected",
+    [
+        (None, "run-ci finished in "),
+        (SystemExit(0), "run-ci finished in "),
+        (SystemExit(1), "Error: run-ci failed after "),
+        (KeyboardInterrupt(), "Error: run-ci interrupted after "),
+        (click.Abort(), "Error: run-ci interrupted after "),
+    ],
+)
+def test_report_duration_on_success_and_failure(capsys, exception, expected):
+    """The total time is shown at the end, also when the command fails."""
+    from reana.reana_dev import run
+
+    @run._report_duration("run-ci")
+    def command():
+        if exception is not None:
+            raise exception
+
+    if exception is None:
+        command()
+    else:
+        with pytest.raises(type(exception)):
+            command()
+    captured = capsys.readouterr()
+    assert (captured.out + captured.err).startswith(expected)
+
+
+def test_no_color_reaches_every_subcommand(monkeypatch):
+    """NO_COLOR also removes colour from output not using the helpers."""
+
+    @click.command(name="test-colour")
+    def colour_command():
+        click.secho("coloured", fg="green")
+
+    reana_dev.add_command(colour_command)
+    try:
+        runner = CliRunner()
+        coloured = runner.invoke(reana_dev, ["test-colour"], color=True)
+        assert "\x1b[" in coloured.output
+        monkeypatch.setenv("NO_COLOR", "1")
+        plain = runner.invoke(reana_dev, ["test-colour"], color=True)
+        assert plain.output == "coloured\n"
+    finally:
+        reana_dev.commands.pop("test-colour")

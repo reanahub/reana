@@ -44,9 +44,16 @@ from reana.reana_dev.utils import (
     bump_pep440_version,
     bump_semver2_version,
     click_add_git_base_branch_option,
+    display_command,
+    display_error,
+    display_heading,
     display_message,
+    display_success,
+    display_warning,
     exclude_components_from_selection,
     fetch_latest_pypi_version,
+    find_standard_component_name,
+    get_commit_pr_suffix,
     get_component_git_tag_name,
     get_component_version_files,
     get_current_component_version_from_source_files,
@@ -59,8 +66,6 @@ from reana.reana_dev.utils import (
     update_module_in_cluster_components,
     upgrade_requirements,
     validate_directory,
-    get_commit_pr_suffix,
-    find_standard_component_name,
 )
 
 
@@ -212,10 +217,10 @@ def git_create_release_branch(component: str, next_version: Optional[str]):
         else:
             next_version = str(parse_pep440_version(next_version))
     if not next_version:
-        display_message("Could not generate next version.", component)
+        display_error(f"Could not generate the next version of {component}.")
         sys.exit(1)
     run_command(f"git checkout -b release-{next_version}", component)
-    display_message(f"Release branch 'release-{next_version}' created.", component)
+    display_success(f"Release branch 'release-{next_version}' created in {component}.")
 
 
 def git_create_release_commit(
@@ -230,15 +235,14 @@ def git_create_release_commit(
 
     current_version = get_current_component_version_from_source_files(component)
     if not current_version and not next_version:
-        display_message(
-            "Version cannot be autodiscovered from source files.", component
+        display_error(
+            f"Version of {component} cannot be autodiscovered from source files."
         )
         sys.exit(1)
     elif not git_is_current_version_tagged(component) and not next_version:
-        display_message(
-            f"Current version ({current_version}) "
-            "not present as a git tag, please release it and add a tag.",
-            component,
+        display_error(
+            f"Current version of {component} ({current_version}) "
+            "not present as a git tag, please release it and add a tag."
         )
         sys.exit(1)
 
@@ -278,9 +282,8 @@ def compare_branches(srcdir, branch_to_compare, current_branch):
     platforms where ``fork``/``exec`` is slow (notably macOS).
     """
     if not remote_ref_exists(srcdir, branch_to_compare):
-        click.secho(
-            "ERROR: Branch {} does not exist.".format(branch_to_compare), fg="red"
-        )
+        component = os.path.basename(os.path.normpath(srcdir))
+        display_error(f"Branch {branch_to_compare} does not exist in {component}.")
         return 0, 0
     output = subprocess.check_output(
         [
@@ -462,9 +465,8 @@ def git_fork(component, exclude_components, browser, automatic):  # noqa: D301
         if automatic:
             cmd = f"gh repo fork reanahub/{component} --clone=false"
             run_command(cmd)
-            display_message(
-                f"Repository {component} forked successfully using GitHub CLI.",
-                component,
+            display_success(
+                f"Repository {component} forked successfully using GitHub CLI."
             )
         else:
             click.echo(f"{browser} https://github.com/reanahub/{component}/fork;")
@@ -748,9 +750,8 @@ def git_submodule(update=False, status=False, delete=False):  # noqa: D301
             ]:
                 run_command(cmd, component)
     else:
-        click.echo(
-            "Unknown action. Please specify `--update`, `--status` "
-            " or `--delete`. Exiting."
+        display_error(
+            "Unknown action. Please specify `--update`, `--status` or `--delete`."
         )
         sys.exit(1)
 
@@ -862,11 +863,8 @@ def git_checkout(branch, component, exclude_components, fetch):  # noqa: D301
                 component,
             )
         else:
-            click.secho(
-                "No branch {} in component {}, staying on current one.".format(
-                    branch, component
-                ),
-                fg="red",
+            display_warning(
+                f"No branch {branch} in {component}, staying on current one."
             )
 
 
@@ -900,14 +898,11 @@ def _get_prs_from_issue(repo, issue_number):
             )
         ]
     except (AttributeError, json.JSONDecodeError, KeyError, TypeError):
-        click.secho("Failed to parse GitHub API results.", fg="red")
+        display_error("Failed to parse GitHub API results.")
         sys.exit(1)
 
     if not prs:
-        click.secho(
-            f"No PRs currently linked to reanahub/{repo}#{issue_number}.",
-            fg="yellow",
-        )
+        display_warning(f"No PRs currently linked to reanahub/{repo}#{issue_number}.")
 
     return prs
 
@@ -922,7 +917,7 @@ def _collect_prs_to_checkout(branch, issue):
     for component, pull_request in branch:
         component = select_components([component])[0]
         if component not in REPO_LIST_ALL:
-            display_message("Ignoring unknown component.", component)
+            display_warning(f"Ignoring unknown component {component}.")
             continue
         prs.append((component, pull_request))
 
@@ -932,18 +927,16 @@ def _collect_prs_to_checkout(branch, issue):
         try:
             repo = find_standard_component_name(repo)
         except Exception:
-            click.secho(
+            display_error(
                 f"Component name {repo} cannot be uniquely mapped — "
-                "pass the full repository name.",
-                fg="red",
+                "pass the full repository name."
             )
             sys.exit(1)
 
         for component, pull_request in _get_prs_from_issue(repo, issue_number):
             if component not in REPO_LIST_ALL:
-                click.secho(
-                    f"Skipping PR #{pull_request} in {component} (not a known REANA component).",
-                    fg="yellow",
+                display_warning(
+                    f"Skipping PR #{pull_request} in {component} (not a known REANA component)."
                 )
                 continue
             prs.append((component, pull_request))
@@ -954,11 +947,10 @@ def _collect_prs_to_checkout(branch, issue):
     by_component = {}
     for component, pr in prs:
         if component in by_component and by_component[component] != pr:
-            click.secho(
+            display_error(
                 f"Conflict for {component}: asked to check out both "
                 f"pr-{by_component[component]} and pr-{pr}. "
-                "Remove the duplicate from -b/-i.",
-                fg="red",
+                "Remove the duplicate from -b/-i."
             )
             sys.exit(1)
         by_component[component] = pr
@@ -995,24 +987,21 @@ def _pull_pr_branch(component, pull_request):
     )
 
     if dirty:
-        click.secho(
-            f"{component}: skipping update of pr-{pull_request}: "
-            "working tree has local modifications (use --reset to override).",
-            fg="yellow",
+        display_warning(
+            f"Skipping update of pr-{pull_request} in {component}: "
+            "working tree has local modifications (use --reset to override)."
         )
         return
 
+    # Announce the command here so that a refusal shows only the warning.
+    cmd = f"git merge --ff-only upstream/pr/{pull_request}"
+    display_command(cmd, component)
     try:
-        run_command(
-            f"git merge --ff-only upstream/pr/{pull_request}",
-            component,
-            exit_on_error=False,
-        )
+        run_command(cmd, component, display=False, exit_on_error=False)
     except subprocess.CalledProcessError:
-        click.secho(
-            f"{component}: cannot fast-forward pr-{pull_request}: "
-            "branch has local commits (use --reset to override).",
-            fg="yellow",
+        display_warning(
+            f"Cannot fast-forward pr-{pull_request} in {component}: "
+            "branch has local commits (use --reset to override)."
         )
 
 
@@ -1078,7 +1067,7 @@ def git_checkout_pr(branch, issue, fetch, pull, reset):  # noqa: D301
     :type reset: bool
     """
     if not branch and issue is None:
-        click.secho("Please specify -b/--branch or -i/--issue.", fg="red")
+        display_error("Please specify -b/--branch or -i/--issue.")
         sys.exit(1)
 
     for component, pull_request in _collect_prs_to_checkout(branch, issue):
@@ -1136,8 +1125,7 @@ def git_merge(branch, base, push):  # noqa: D301
                 ]:
                     run_command(cmd, component)
         else:
-            msg = "Ignoring unknown component."
-            display_message(msg, component)
+            display_warning(f"Ignoring unknown component {component}.")
 
 
 @click.option(
@@ -1222,28 +1210,22 @@ def git_fetch(component, exclude_components, parallel):  # noqa: D301
         for future in as_completed(future_to_component):
             component = future_to_component[future]
             output, returncode = future.result()
-            # Match the serial `run_command` display: a timestamped header
-            # per component, followed by the captured output verbatim.
-            # With `as_completed` each component appears as a contiguous
-            # block, so the captured lines do not need a per-line prefix
-            # to stay attributable.
-            now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-            click.secho(f"[{now}] ", bold=True, nl=False, fg="green")
-            click.secho(f"{component}: ", bold=True, nl=False, fg="yellow")
-            click.secho("git fetch upstream", bold=True)
+            # Match the serial `run_command` display: a heading per
+            # component, followed by the captured output verbatim. With
+            # `as_completed` each component appears as a contiguous block, so
+            # the captured lines do not need a per-line prefix to stay
+            # attributable.
+            display_command("git fetch upstream", component)
             for line in output.splitlines():
                 click.echo(line)
             if returncode != 0:
                 failed.append(component)
-                click.secho(f"[{now}] ", bold=True, nl=False, fg="green")
-                click.secho(f"{component}: ", bold=True, nl=False, fg="yellow")
-                click.secho(
-                    f"git fetch failed (exit {returncode})", bold=True, fg="red"
+                display_error(
+                    f"Command `git fetch upstream` exited with status {returncode}."
                 )
     if failed:
-        display_message(
-            f"git fetch failed for {len(failed)} component(s): " f"{', '.join(failed)}",
-            component="reana",
+        display_error(
+            f"git fetch failed for {len(failed)} component(s): {', '.join(failed)}"
         )
         sys.exit(1)
 
@@ -1330,9 +1312,9 @@ def git_upgrade(component, exclude_components, create_branch, base):  # noqa: D3
                     display=False,
                     return_output=True,
                 ):
-                    display_message(
-                        f"Branch {base} does not exist in upstream, skipping.",
-                        component=component,
+                    display_warning(
+                        f"Branch {base} does not exist in upstream {component}, "
+                        "skipping."
                     )
                     continue
 
@@ -1344,14 +1326,12 @@ def git_upgrade(component, exclude_components, create_branch, base):  # noqa: D3
                     run_command(["git", "push", "-u", "origin", base], component)
                 finally:
                     run_command(["git", "checkout", "-"], component)
-                display_message(
-                    f"Branch {base} created from upstream and pushed to origin.",
-                    component=component,
+                display_success(
+                    f"Branch {base} of {component} created from upstream "
+                    "and pushed to origin."
                 )
             else:
-                display_message(
-                    f"Missing branch {base}, skipping.", component=component
-                )
+                display_warning(f"Missing branch {base} in {component}, skipping.")
 
             # Branch was just created fresh or is missing so skip the merge/push upgrade flow
             continue
@@ -1460,9 +1440,9 @@ def git_log(
             cmd += " --all"
         if range:
             cmd += " {}".format(range)
-        msg = cmd[0 : cmd.find("--pretty")] + "..."
-        display_message(msg, component)
-        run_command(cmd, component, display=False)
+        # Show the command in full, apart from the long graph format.
+        msg = re.sub(r'--pretty=format:"[^"]*"', "--pretty=format:...", cmd)
+        run_command(cmd, component, display_cmd=msg)
 
 
 @click.option(
@@ -1758,10 +1738,9 @@ def git_upgrade_requirements(ctx, component, exclude_components):  # noqa: D301
 
     for component in components:
         if not is_feature_branch(component):
-            display_message(
-                f"Current branch is {GIT_DEFAULT_BASE_BRANCH}. "
-                "Please switch to a feature branch.",
-                component,
+            display_error(
+                f"Current branch of {component} is {GIT_DEFAULT_BASE_BRANCH}. "
+                "Please switch to a feature branch."
             )
             sys.exit(1)
         if upgrade_requirements(component):
@@ -1824,7 +1803,7 @@ def git_create_release_commit_command(
     components = select_components(component, exclude_components)
     for component in components:
         if git_create_release_commit(component, next_version=version):
-            display_message("Release commit created.", component)
+            display_success(f"Release commit created in {component}.")
 
 
 @click.option(
@@ -1906,20 +1885,16 @@ def git_create_pr_command(component, exclude_components, base, fill, web):  # no
         if not is_feature_branch(
             component, base
         ):  # replace with is_feature_branch from #371
-            display_message(
-                "You are trying to create PR but the current branch is base branch {}, please "
-                "switch to the wanted feature branch.".format(base),
-                component,
+            display_error(
+                f"Switch {component} from {base} to a feature branch "
+                "before creating a PR."
             )
             sys.exit(1)
         else:
             if is_component_behind_branch(component, "upstream/{}".format(base)):
                 print_branch_difference_report(component, "upstream/{}".format(base))
-                display_message(
-                    "Error: please rebase your feature branch against latest base branch {}.".format(
-                        base
-                    ),
-                    component,
+                display_error(
+                    f"Rebase your feature branch in {component} onto upstream/{base}."
                 )
                 sys.exit(1)
 
@@ -1966,16 +1941,16 @@ def git_tag(component, exclude_components):  # noqa: D301
     components = select_components(component, exclude_components)
     for component in components:
         if not is_last_commit_release_commit(component):
-            click.secho(
-                "The last commit is not a release commit. Please use `reana-dev git-create-release-commit`.",
-                fg="red",
+            display_error(
+                f"The last commit of {component} is not a release commit. "
+                "Please use `reana-dev git-create-release-commit`."
             )
             sys.exit(1)
 
         current_version = get_current_component_version_from_source_files(component)
         if not current_version:
-            display_message(
-                "Version cannot be autodiscovered from source files.", component
+            display_error(
+                f"Version of {component} cannot be autodiscovered from source files."
             )
             sys.exit(1)
 
@@ -2555,10 +2530,9 @@ def get_aggregate_changelog(  # noqa: C901
     if not commit_range:
         for component in changelog_components:
             if not is_last_commit_release_commit(component):
-                click.secho(
+                display_error(
                     f"The last commit of {component} is not a release commit. "
-                    "Please make sure you have the release commit checked out.",
-                    fg="red",
+                    "Please make sure you have the release commit checked out."
                 )
                 sys.exit(1)
 
@@ -2567,9 +2541,8 @@ def get_aggregate_changelog(  # noqa: C901
     end_release = None
     if commit_range:
         if ".." not in commit_range:
-            click.secho(
-                f"Invalid commit range format: {commit_range}. Expected format: START..END",
-                fg="red",
+            display_error(
+                f"Invalid commit range format: {commit_range}. Expected format: START..END"
             )
             sys.exit(1)
         start_release, end_release = commit_range.split("..", 1)
@@ -2609,9 +2582,8 @@ def get_aggregate_changelog(  # noqa: C901
 
         # skip components that don't exist in both releases
         if prev_version is None and current_version is None:
-            click.secho(
-                f"Skipping {component}: not present in the specified release range.",
-                fg="yellow",
+            display_warning(
+                f"Skipping {component}: not present in the specified release range."
             )
             continue
 
@@ -2716,12 +2688,12 @@ def _run_graphql(query, variables=None):
             check=True,
         )
     except subprocess.CalledProcessError as err:
-        click.secho(f"GitHub GraphQL API error: {err.stderr}", fg="red")
+        display_error(f"GitHub GraphQL API error: {err.stderr}")
         sys.exit(1)
     data = json.loads(result.stdout)
     if "errors" in data:
         for error in data["errors"]:
-            click.secho(f"GraphQL error: {error.get('message', error)}", fg="red")
+            display_error(f"GraphQL error: {error.get('message', error)}")
         sys.exit(1)
     return data["data"]
 
@@ -2767,14 +2739,13 @@ def _find_project_number_by_name(org, name):
             break
         cursor = projects["pageInfo"]["endCursor"]
     if not matches:
-        click.secho(f"Project '{name}' not found in organisation {org}.", fg="red")
+        display_error(f"Project '{name}' not found in organisation {org}.")
         sys.exit(1)
     if len(matches) > 1:
         numbers = ", ".join(str(n) for n in matches)
-        click.secho(
+        display_error(
             f"Multiple projects in {org} are titled '{name}' (numbers: {numbers}). "
-            f"Re-run with --project NUMBER to disambiguate.",
-            fg="red",
+            f"Re-run with --project NUMBER to disambiguate."
         )
         sys.exit(1)
     return matches[0]
@@ -2818,9 +2789,7 @@ def _get_project_info(org, project_number):
     data = _run_graphql(query, {"org": org, "number": project_number})
     project = data["organization"]["projectV2"]
     if not project:
-        click.secho(
-            f"Project #{project_number} not found in organisation {org}.", fg="red"
-        )
+        display_error(f"Project #{project_number} not found in organisation {org}.")
         sys.exit(1)
     return project
 
@@ -2972,13 +2941,12 @@ def _find_iteration_field(fields):
         if iteration_field is None:
             iteration_field = field
         else:
-            click.secho(
-                f"Warning: multiple iteration fields found, using '{iteration_field['name']}'.",
-                fg="yellow",
+            display_warning(
+                f"Multiple iteration fields found, using '{iteration_field['name']}'."
             )
             break
     if not iteration_field:
-        click.secho("No iteration field found in this project.", fg="red")
+        display_error("No iteration field found in this project.")
         sys.exit(1)
     return iteration_field
 
@@ -3000,13 +2968,12 @@ def _resolve_source_iteration(iteration_field, from_iteration):
             (i for i in completed if i["title"] == from_iteration), None
         ) or next((i for i in active if i["title"] == from_iteration), None)
         if not match:
-            click.secho(f"Iteration '{from_iteration}' not found in project.", fg="red")
+            display_error(f"Iteration '{from_iteration}' not found in project.")
             sys.exit(1)
         return match
     if not completed:
-        click.secho(
-            "No completed iterations found. Please specify --from explicitly.",
-            fg="red",
+        display_error(
+            "No completed iterations found. Please specify --from explicitly."
         )
         sys.exit(1)
     return max(completed, key=lambda i: i["startDate"])
@@ -3026,16 +2993,13 @@ def _resolve_target_iteration(iteration_field, to_iteration):
     if to_iteration:
         match = next((i for i in active if i["title"] == to_iteration), None)
         if not match:
-            click.secho(
-                f"Iteration '{to_iteration}' not found among active iterations.",
-                fg="red",
+            display_error(
+                f"Iteration '{to_iteration}' not found among active iterations."
             )
             sys.exit(1)
         return match
     if not active:
-        click.secho(
-            "No active iterations found. Please specify --to explicitly.", fg="red"
-        )
+        display_error("No active iterations found. Please specify --to explicitly.")
         sys.exit(1)
     return min(active, key=lambda i: i["startDate"])
 
@@ -3079,7 +3043,7 @@ def _fetch_all_project_items(project_id, iter_field_name, status_field_name):
     :return: List of item nodes.
     :rtype: list
     """
-    click.secho("Loading project items, this may take a moment...", fg="cyan")
+    display_heading("Loading project items, this may take a moment...")
     items = []
     cursor = None
     while True:
@@ -3129,23 +3093,19 @@ def _diagnose_issue_filter(
             matching = item
             break
     if matching is None:
-        click.secho(
-            f"Item {issue_repo}#{issue_number} is not in this project.", fg="red"
-        )
+        display_error(f"Item {issue_repo}#{issue_number} is not in this project.")
         sys.exit(1)
     item_iter_id = (matching.get("iterValue") or {}).get("iterationId")
     if item_iter_id is None:
-        click.secho(
-            f"Item {issue_repo}#{issue_number} is not assigned to any iteration.",
-            fg="red",
+        display_error(
+            f"Item {issue_repo}#{issue_number} is not assigned to any iteration."
         )
         sys.exit(1)
     if item_iter_id != prev_iter["id"]:
         actual_title = iteration_title_by_id.get(item_iter_id, "(unknown)")
-        click.secho(
+        display_error(
             f"Item {issue_repo}#{issue_number} is in iteration '{actual_title}', "
-            f"not '{prev_iter['title']}'. Use --from '{actual_title}' to roll it over.",
-            fg="red",
+            f"not '{prev_iter['title']}'. Use --from '{actual_title}' to roll it over."
         )
         sys.exit(1)
 
@@ -3195,17 +3155,17 @@ def _migrate_items(
         label = f"{item_repo}#{item_number} — {item_title}"
 
         if item_status_option_id in done_option_ids:
-            click.secho(f"  Skipping (Done): {label}", fg="blue")
+            click.echo(f"  Skipping (Done): {label}")
             skipped_count += 1
             continue
 
         if dry_run:
-            click.secho(f"  Would move: {label}", fg="yellow")
+            click.echo(f"  Would move: {label}")
         else:
             _update_item_iteration(
                 project_id, item["id"], iteration_field_id, curr_iter["id"]
             )
-            click.secho(f"  Moved: {label}", fg="green")
+            click.echo(f"  Moved: {label}")
         moved_count += 1
 
     return moved_count, skipped_count
@@ -3282,16 +3242,14 @@ def git_iteration_rollover(project, from_iteration, to_iteration, issue, dry_run
     prev_iter = _resolve_source_iteration(iteration_field, from_iteration)
     curr_iter = _resolve_target_iteration(iteration_field, to_iteration)
 
-    click.secho(
-        f"Source iteration : {prev_iter['title']} (started {prev_iter['startDate']})",
-        fg="cyan",
+    click.echo(
+        f"Source iteration : {prev_iter['title']} (started {prev_iter['startDate']})"
     )
-    click.secho(
-        f"Target iteration : {curr_iter['title']} (started {curr_iter['startDate']})",
-        fg="cyan",
+    click.echo(
+        f"Target iteration : {curr_iter['title']} (started {curr_iter['startDate']})"
     )
     if dry_run:
-        click.secho("Dry run — no changes will be made.", fg="yellow")
+        display_heading("Dry run — no changes will be made.")
 
     status_field_name, done_option_ids = _get_status_field_info(fields)
     all_items = _fetch_all_project_items(
@@ -3321,14 +3279,12 @@ def git_iteration_rollover(project, from_iteration, to_iteration, issue, dry_run
     )
 
     if moved_count == 0 and skipped_count == 0:
-        click.secho(f"No items found in iteration '{prev_iter['title']}'.", fg="yellow")
+        display_warning(f"No items found in iteration '{prev_iter['title']}'.")
     else:
         verb = "Would move" if dry_run else "Moved"
-        click.secho(
+        display_success(
             f"{verb} {moved_count} item(s) to '{curr_iter['title']}'"
-            + (f", skipped {skipped_count} Done item(s)." if skipped_count else "."),
-            fg="cyan",
-            bold=True,
+            + (f", skipped {skipped_count} Done item(s)." if skipped_count else ".")
         )
 
 

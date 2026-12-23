@@ -10,6 +10,7 @@
 
 import os
 import re
+import functools
 import shlex
 import shutil
 import subprocess
@@ -35,9 +36,15 @@ from reana.config import (
 )
 from reana.reana_dev.client import get_missing_go_build_tools
 from reana.reana_dev.utils import (
+    display_command,
+    display_error,
+    display_heading,
     display_message,
+    display_success,
+    display_warning,
     get_srcdir,
     print_colima_start_help,
+    reana_dev_command,
     run_command,
     select_components,
     validate_mode_option,
@@ -55,18 +62,12 @@ def is_cluster_created(kubernetes="kind"):
         try:
             output = run_command(cmd, "reana", return_output=True, exit_on_error=False)
         except subprocess.CalledProcessError:
-            display_message(
-                "[ERROR] Colima does not seem to be running. Exiting.",
-                "reana",
-            )
+            display_error("Colima does not seem to be running.")
             print_colima_start_help()
             sys.exit(1)
         if '"kubernetes":false' in output:
-            display_message(
-                "[ERROR] Colima is running without '--kubernetes' option. Exiting.",
-                "reana",
-            )
-            print_colima_start_help(),
+            display_error("Colima is running without '--kubernetes' option.")
+            print_colima_start_help()
             sys.exit(1)
         elif '"kubernetes":true' in output:
             return True
@@ -76,9 +77,8 @@ def is_cluster_created(kubernetes="kind"):
         if "kind" in output:
             return True
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
     return False
@@ -141,7 +141,7 @@ def select_workflow_engines(workflow_engines):
         if workflow_engine in WORKFLOW_ENGINE_LIST_ALL:
             output.add(workflow_engine)
         else:
-            display_message(
+            display_warning(
                 "Ignoring unknown workflow engine {0}.".format(workflow_engine)
             )
     return list(output)
@@ -181,12 +181,12 @@ def select_compute_backends(compute_backends, client_executable):
             has_selected_cern_compute_backend = True
             break
         else:
-            display_message(
+            display_warning(
                 "Ignoring unknown compute backend {0}.".format(compute_backend)
             )
 
     if has_selected_cern_compute_backend and not _has_cern_secrets():
-        click.secho(
+        display_error(
             "You are trying to use a CERN compute backend but you don't have "
             "the correct secrets setup.\nPlease follow "
             "http://docs.reana.io/advanced-usage/access-control/kerberos/#uploading-secrets."
@@ -261,13 +261,55 @@ def validate_ci_client(client_flavour):
     if client_flavour == "go":
         missing_tools = get_missing_go_build_tools()
         if missing_tools:
-            click.secho(
-                "[ERROR] Cannot run CI with the Go client because these "
+            display_error(
+                "Cannot run CI with the Go client because these "
                 f"build tools were not found: {', '.join(missing_tools)}. "
-                "Install them and rerun `reana-dev run-ci --client go`.",
-                fg="red",
+                "Install them and rerun `reana-dev run-ci --client go`."
             )
             sys.exit(1)
+
+
+def _format_duration(started):
+    """Return the time elapsed since ``started`` as, for example, ``1h 02m 03s``."""
+    seconds = int(time.monotonic() - started)
+    hours, rest = divmod(seconds, 3600)
+    minutes, seconds = divmod(rest, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m {seconds:02d}s"
+    if minutes:
+        return f"{minutes}m {seconds:02d}s"
+    return f"{seconds}s"
+
+
+def _report_duration(name):
+    """Report how long a command took when it ends, also when it fails."""
+
+    def decorator(fn):
+        @functools.wraps(fn)
+        def wrapper(*args, **kwargs):
+            started = time.monotonic()
+            outcome = "failed"
+            try:
+                result = fn(*args, **kwargs)
+                outcome = "finished"
+                return result
+            except SystemExit as err:
+                if err.code in (None, 0):
+                    outcome = "finished"
+                raise
+            except (KeyboardInterrupt, click.Abort):
+                outcome = "interrupted"
+                raise
+            finally:
+                elapsed = _format_duration(started)
+                if outcome == "finished":
+                    display_success(f"{name} finished in {elapsed}.")
+                else:
+                    display_error(f"{name} {outcome} after {elapsed}.")
+
+        return wrapper
+
+    return decorator
 
 
 @click.option(
@@ -356,6 +398,7 @@ def validate_ci_client(client_flavour):
 )
 @client_option
 @run_commands.command(name="run-ci")
+@_report_duration("run-ci")
 def run_ci(
     build_arg,
     mode,
@@ -409,7 +452,9 @@ def run_ci(
     components = select_components(component)
     # create cluster if needed
     if not is_cluster_created(kubernetes):
-        cmd = f"reana-dev cluster-create --kubernetes {kubernetes} --mode {mode} --extra-ports {hostport}"
+        cmd = reana_dev_command(
+            f"cluster-create --kubernetes {kubernetes} --mode {mode} --extra-ports {hostport}"
+        )
         for mount in mounts:
             cmd += " -m {}".format(mount)
         if disable_default_cni:
@@ -419,23 +464,25 @@ def run_ci(
     if mode in ("releasepypi", "latest", "debug"):
         for component in components:
             for cmd in [
-                "reana-dev docker-pull -c {}".format(component),
+                reana_dev_command("docker-pull -c {}".format(component)),
             ]:
                 run_command(cmd, "reana")
             if kubernetes == "kind":
                 for cmd in [
-                    "reana-dev kind-load-docker-image -c {}".format(component),
+                    reana_dev_command("kind-load-docker-image -c {}".format(component)),
                 ]:
                     run_command(cmd, "reana")
     # undeploy cluster and install latest client
     for cmd in [
-        f"reana-dev cluster-undeploy --kubernetes {kubernetes}",
-        "reana-dev client-install",
+        reana_dev_command(f"cluster-undeploy --kubernetes {kubernetes}"),
+        reana_dev_command("client-install"),
     ]:
         run_command(cmd, "reana")
     # build cluster
     if mode in ("releasepypi", "latest", "debug"):
-        cmd = f"reana-dev cluster-build --kubernetes {kubernetes} --mode {mode}"
+        cmd = reana_dev_command(
+            f"cluster-build --kubernetes {kubernetes} --mode {mode}"
+        )
         if exclude_components:
             cmd += " --exclude-components {}".format(exclude_components)
         for arg in build_arg:
@@ -445,8 +492,8 @@ def run_ci(
         cmd += f" --parallel {parallel}"
         run_command(cmd, "reana")
     # deploy cluster
-    cmd = (
-        f"reana-dev cluster-deploy --kubernetes {kubernetes} --mode {mode}"
+    cmd = reana_dev_command(
+        f"cluster-deploy --kubernetes {kubernetes} --mode {mode}"
         f" --namespace {namespace}"
         f" --admin-email {admin_email} --admin-password {admin_password}"
     )
@@ -454,15 +501,21 @@ def run_ci(
         cmd += " --exclude-components {}".format(exclude_components)
     for job_mount in job_mounts:
         cmd += " -j {}".format(job_mount)
-    run_command(cmd, "reana")
+    run_command(
+        cmd,
+        "reana",
+        display_cmd=cmd.replace(
+            f"--admin-password {admin_password}", "--admin-password ***"
+        ),
+    )
     # run demo examples
-    display_message(
+    display_heading(
         f"Deployment ready. If a browser window opens asking you to "
         f"authenticate, please log in as {admin_email}.",
         component="reana",
     )
-    cmd = (
-        f"reana-dev run-example --client {client_flavour} "
+    cmd = reana_dev_command(
+        f"run-example --client {client_flavour} "
         f"--server https://localhost:{hostport} --no-tls-verify"
     )
     for component in components:
@@ -546,9 +599,10 @@ def ensure_client_login(client_executable, server=None, no_tls_verify=False):
         )
 
     def abort(message, probe_result=None):
+        # Keep the client diagnostic next to the error it explains.
         if probe_result is not None:
-            display_message(_client_probe_output(probe_result), component="reana")
-        click.secho(f"[ERROR] {message}\n{resume_hint}", fg="red")
+            click.echo(_client_probe_output(probe_result), err=True)
+        display_error(f"{message}\n{resume_hint}")
         sys.exit(1)
 
     output = _client_probe_output(probe)
@@ -576,12 +630,11 @@ def ensure_client_login(client_executable, server=None, no_tls_verify=False):
             probe,
         )
     if token_is_set:
-        display_message(
+        display_warning(
             "REANA_ACCESS_TOKEN is set and overrides login credentials, "
             f"but it did not authenticate against {server_url}:\n{output}\n"
             "Note that the failure may also have another cause, such as "
-            "the server being unavailable.",
-            component="reana",
+            "the server being unavailable."
         )
         if not click.confirm(
             "Drop REANA_ACCESS_TOKEN for this run and use login credentials "
@@ -603,7 +656,7 @@ def ensure_client_login(client_executable, server=None, no_tls_verify=False):
             "see the diagnostic above.",
             confirmation,
         )
-    display_message(f"Logged in to {server_url}.", component="reana")
+    display_success(f"Logged in to {server_url}.")
 
 
 @click.option(
@@ -734,8 +787,9 @@ def run_example(  # noqa: C901
     :type check_only: bool
     """
     if submit_only and check_only:
-        click.secho(
-            "[ERROR] Options --submit-only and --check-only are mutually exclusive. Choose only one."
+        display_error(
+            "Options --submit-only and --check-only are mutually exclusive. "
+            "Choose only one."
         )
         sys.exit(1)
 
@@ -747,10 +801,8 @@ def run_example(  # noqa: C901
                 "Please ensure Go and make are available, then run "
                 "`reana-dev client-install`."
             )
-        click.secho(
-            f"[ERROR] Could not find '{client_executable}' executable. "
-            f"{installation_hint}",
-            fg="red",
+        display_error(
+            f"Could not find '{client_executable}' executable. " f"{installation_hint}"
         )
         sys.exit(1)
 
@@ -765,21 +817,19 @@ def run_example(  # noqa: C901
     def _format_report(elements) -> str:
         return f": {', '.join(elements)}" if elements else ""
 
-    def _get_test_matrix_summary() -> str:
-        try:
-            original_command = f"{sys.argv[0].split('/')[-1]} {' '.join(sys.argv[1:])}"
-        except IndexError:
-            original_command = ""
-
+    def _get_test_matrix() -> str:
         return (
-            f"{original_command}\n"
             "Test matrix:\n"
             f"  - {len(components)} demo example(s){_format_report(components)}\n"
             f"  - {len(workflow_engines)} workflow engine(s){_format_report(workflow_engines)}\n"
             f"  - {len(compute_backends)} compute backend(s){_format_report(compute_backends)}"
         )
 
-    display_message(_get_test_matrix_summary(), component="reana")
+    try:
+        original_command = shlex.join([os.path.basename(sys.argv[0]), *sys.argv[1:]])
+    except IndexError:
+        original_command = ""
+    display_command(f"{original_command}\n{_get_test_matrix()}", component="reana")
 
     run_statistics = {
         "queued": [],
@@ -788,6 +838,8 @@ def run_example(  # noqa: C901
         "passed": [],
         "running": [],
     }
+    # Workflows that finished but did not pass their checks.
+    failed_checks = set()
 
     for component in components:
         for workflow_engine in workflow_engines:
@@ -885,25 +937,25 @@ def run_example(  # noqa: C901
                                 run_statistics["passed"].append(workflow_name)
                             else:
                                 run_statistics["failed"].append(workflow_name)
+                                failed_checks.add(workflow_name)
                         else:
+                            # Rely on the exit status of `test`, which is not
+                            # zero when a test fails, and show its report.
                             try:
-                                tests = run_command(
+                                run_command(
                                     f"{client_executable} test -w {workflow_name}",
                                     component,
-                                    return_output=True,
+                                    exit_on_error=False,
                                 )
-                                if re.findall(r"^\s*-> ERROR:.*", tests, re.MULTILINE):
-                                    run_statistics["failed"].append(workflow_name)
-                                else:
-                                    run_statistics["passed"].append(workflow_name)
-                            except SystemExit:
+                                run_statistics["passed"].append(workflow_name)
+                            except subprocess.CalledProcessError:
                                 run_statistics["failed"].append(workflow_name)
+                                failed_checks.add(workflow_name)
                     else:
                         run_statistics["failed"].append(workflow_name)
 
     if not submit_only:
         exit_status = 0
-        exit_message = "OK"
 
         any_running_left = any(
             [
@@ -914,33 +966,32 @@ def run_example(  # noqa: C901
         )
         if any_running_left:
             exit_status = 1
-            exit_message = "RUNNING"
 
         if run_statistics["failed"]:
-            exit_message = "FAILED"
             exit_status = 2
 
-        submitted_workflows = sorted(
-            [item for workflows in run_statistics.values() for item in workflows]
+        # Like pytest, show only the outcomes that occurred.
+        outcomes = ("passed", "failed", "running", "pending", "queued")
+        verdict = ", ".join(
+            f"{len(run_statistics[outcome])} {outcome}"
+            for outcome in outcomes
+            if run_statistics[outcome]
         )
-
-        running_workflows = sorted(run_statistics["running"])
-        pending_workflows = sorted(run_statistics["pending"])
-        queued_workflows = sorted(run_statistics["queued"])
-        failed_workflows = sorted(run_statistics["failed"])
-
-        report_message = (
-            f"{_get_test_matrix_summary()}\n\n"
-            "Test results:\n"
-            f"  - {len(submitted_workflows)} submitted{_format_report(submitted_workflows)}\n"
-            f"  - {len(running_workflows)} running{_format_report(running_workflows)}\n"
-            f"  - {len(pending_workflows)} pending{_format_report(pending_workflows)}\n"
-            f"  - {len(queued_workflows)} queued{_format_report(queued_workflows)}\n"
-            f"  - {len(run_statistics['passed'])} passed\n"
-            f"  - {len(failed_workflows)} failed{_format_report(failed_workflows)}\n\n"
-            f"{exit_message}"
+        # Repeat the command, a section title now, over its results.
+        display_heading(
+            f"{original_command or 'Summary'}\n{_get_test_matrix()}\n\n"
+            f"{verdict or '0 passed'}",
+            component="reana",
         )
-        display_message(report_message, component="reana")
+        for outcome in ("running", "pending", "queued"):
+            for workflow_name in sorted(run_statistics[outcome]):
+                display_warning(f"Workflow {workflow_name} is still {outcome}.")
+        for workflow_name in sorted(run_statistics["failed"]):
+            if workflow_name in failed_checks:
+                message = f"Checks failed for workflow {workflow_name}."
+            else:
+                message = f"Workflow {workflow_name} failed."
+            display_error(message)
         sys.exit(exit_status)
 
 

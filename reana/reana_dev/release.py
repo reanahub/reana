@@ -26,7 +26,10 @@ from reana.reana_dev.git import (
     is_last_commit_release_commit,
 )
 from reana.reana_dev.utils import (
+    display_error,
     display_message,
+    display_success,
+    display_warning,
     ensure_multiarch_builder,
     fetch_latest_pypi_version,
     get_current_component_version_from_source_files,
@@ -57,16 +60,20 @@ def is_component_releasable(component, exit_code=False, display=False):
     is_releasable = True
     error_message = ""
     if not is_last_commit_release_commit(component):
-        error_message = "The last commit is not a release commit. Please use `reana-dev git-create-release-commit`."
+        error_message = (
+            f"The last commit of {component} is not a release commit. "
+            "Please use `reana-dev git-create-release-commit`."
+        )
         is_releasable = False
     if not git_is_current_version_tagged(component):
         error_message = (
-            "The current version is not tagged. Please use `reana-dev git-tag`."
+            f"The current version of {component} is not tagged. "
+            "Please use `reana-dev git-tag`."
         )
         is_releasable = False
 
     if error_message and display:
-        display_message(error_message, component)
+        display_error(error_message)
     if not is_releasable and exit_code:
         sys.exit(1)
 
@@ -180,7 +187,7 @@ def release_docker(
     components = select_components(component)
 
     if image_name and len(components) > 1:
-        click.secho("Cannot use custom image name with multiple components.", fg="red")
+        display_error("Cannot use custom image name with multiple components.")
         sys.exit(1)
 
     if not tags_only:
@@ -215,10 +222,9 @@ def release_docker(
         run_command(cmd, component_)
 
     if cannot_release_on_dockerhub:
-        click.secho(
+        display_error(
             "The following components are not releasable on DockerHub: "
-            f"{', '.join(cannot_release_on_dockerhub)}",
-            fg="red",
+            f"{', '.join(cannot_release_on_dockerhub)}"
         )
         sys.exit(1)
 
@@ -282,10 +288,10 @@ def release_pypi(ctx, component, timeout):  # noqa: D301
             sleep(retry_interval)
             time_elapsed += retry_interval
             if time_elapsed >= timeout:
-                click.secho("Something went wrong with the PyPI release.", fg="red")
+                display_error("Something went wrong with the PyPI release.")
                 sys.exit(1)
 
-        click.secho(f"{component} successfully released on PyPI", fg="green")
+        display_success(f"{component} successfully released on PyPI")
 
 
 @click.option(
@@ -322,16 +328,12 @@ def release_helm(ctx, user: str, cr_commit: bool, dry_run: bool) -> None:  # noq
 
     is_component_releasable(component, exit_code=True, display=True)
     if not is_chart_releaser_installed:
-        click.secho(
-            "Please install chart-releaser to be able to do a Helm release",
-            fg="red",
-        )
+        display_error("Please install chart-releaser to be able to do a Helm release")
         sys.exit(1)
 
     if not os.getenv("CR_TOKEN"):
-        click.secho(
-            "Please provide your GitHub token as CR_TOKEN environment variable",
-            fg="red",
+        display_error(
+            "Please provide your GitHub token as CR_TOKEN environment variable"
         )
         sys.exit(1)
 
@@ -467,7 +469,7 @@ def release_docker_copy(
     components = select_components(component, exclude_components)
 
     if image_name and len(components) > 1:
-        click.secho("Cannot use custom image name with multiple components.", fg="red")
+        display_error("Cannot use custom image name with multiple components.")
         sys.exit(1)
 
     if not dry_run:
@@ -476,9 +478,7 @@ def release_docker_copy(
 
     for component_ in components:
         if not is_component_dockerised(component_):
-            display_message(
-                f"Component {component_} is not dockerised, skipping.", component_
-            )
+            display_warning(f"Component {component_} is not dockerised, skipping.")
             continue
 
         is_component_releasable(component_, exit_code=True, display=True)
@@ -516,10 +516,7 @@ def release_docker_copy(
         run_command(cmd, component_, dry_run=dry_run)
 
         if not dry_run:
-            click.secho(
-                f"{component_}: copied {src_image} to {dst_image}",
-                fg="green",
-            )
+            display_success(f"Copied {src_image} to {dst_image}.")
 
 
 release_commands_list = list(release_commands.commands.values())

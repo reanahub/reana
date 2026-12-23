@@ -110,7 +110,7 @@ def test_issue_conflict_is_reported_deterministically(mock_run, reverse, capsys)
     with pytest.raises(SystemExit):
         _collect_prs_to_checkout((), ("reana-workflow-controller", "663"))
 
-    assert capsys.readouterr().out == (
-        "Conflict for reana-commons: asked to check out both pr-99 and pr-1000. "
+    assert capsys.readouterr().err == (
+        "Error: Conflict for reana-commons: asked to check out both pr-99 and pr-1000. "
         "Remove the duplicate from -b/-i.\n"
     )

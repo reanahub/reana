@@ -76,6 +76,7 @@ from reana.config import (
     COMPONENTS_USING_SHARED_MODULE_DB,
     GIT_DEFAULT_BASE_BRANCH,
 )
+from reana.reana_dev.utils import display_heading, display_success, display_warning
 
 SRCDIR_MARKER = ".reana-srcdir.json"
 SRCDIR_POINTER = ".reana-srcdirs"
@@ -97,14 +98,16 @@ OUTPUT_FIELD_WIDTH = 13
 
 
 class SrcdirError(click.ClickException):
-    """Render srcdir command failures with a red semantic label."""
+    """Render srcdir command failures like `display_error`."""
 
     def show(self, file=None) -> None:
         """Print the failure while keeping its explanatory text unstyled."""
         if file is None:
             file = click.get_text_stream("stderr")
-        click.secho("Error:", fg="red", nl=False, file=file, color=self.show_color)
-        click.echo(f" {self.format_message()}", file=file, color=self.show_color)
+        # Click shows the exception outside the command context.
+        colour = False if os.environ.get("NO_COLOR") else self.show_color
+        label = click.style("Error:", fg="red", bold=True)
+        click.echo(f"{label} {self.format_message()}", file=file, color=colour)
 
 
 @click.group()
@@ -112,31 +115,19 @@ def srcdir_commands():
     """REANA source directory commands group."""
 
 
-def _echo_prefixed(
-    prefix: str, message: str, colour: str, *, bold_message: bool = False
-) -> None:
-    """Print a semantic status line that remains clear without colour."""
-    click.secho(prefix, fg=colour, nl=False)
-    click.echo(" ", nl=False)
-    if bold_message:
-        click.secho(message, bold=True)
-    else:
-        click.echo(message)
-
-
 def _echo_heading(message: str) -> None:
     """Print an informational or operation heading."""
-    _echo_prefixed("==>", message, "blue", bold_message=True)
+    display_heading(message)
 
 
 def _echo_success(message: str) -> None:
     """Print a successfully completed operation."""
-    _echo_prefixed("✓", message, "green")
+    display_success(message)
 
 
 def _echo_warning(message: str) -> None:
     """Print a warning with a stable textual prefix."""
-    _echo_prefixed("Warning:", message, "yellow")
+    display_warning(message)
 
 
 def _echo_field(label: str, value: str) -> None:
@@ -1215,7 +1206,7 @@ def _harmonise_tmux_session(
     if current_id is not None:
         _run(["tmux", "rename-session", "-t", current_id, desired_name])
         _mark_tmux_session(current_id, destination)
-        _echo_heading(f"Renamed Tmux session {current_name} to {desired_name}")
+        _echo_success(f"Renamed Tmux session {current_name} to {desired_name}")
     marker["tmux_session"] = desired_name
     _write_json(destination / SRCDIR_MARKER, marker)
     return desired_name, current_id or desired_id
