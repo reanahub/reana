@@ -114,3 +114,11 @@ def test_issue_conflict_is_reported_deterministically(mock_run, reverse, capsys)
         "Error: Conflict for reana-commons: asked to check out both pr-99 and pr-1000. "
         "Remove the duplicate from -b/-i.\n"
     )
+
+
+def test_unknown_component_is_ignored_with_a_warning(capsys):
+    """An unknown -b component is skipped instead of failing with a traceback."""
+    prs = _collect_prs_to_checkout((("nonsense", "1"), ("reana", "2")), None)
+
+    assert prs == [("reana", "2")]
+    assert capsys.readouterr().err == "Warning: Ignoring unknown component nonsense.\n"

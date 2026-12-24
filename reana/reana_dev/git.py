@@ -907,19 +907,34 @@ def _get_prs_from_issue(repo, issue_number):
     return prs
 
 
+def _resolve_pr_components(branch):
+    """Return (component, pr_number) pairs for the given ``-b`` options.
+
+    Resolve every pair before any command runs, because ``run_command``
+    changes the working directory that ``.`` refers to.
+    """
+    prs = []
+
+    for component, pull_request in branch:
+        selected = select_components([component])
+        if not selected:
+            # select_components has already reported the unknown component.
+            continue
+        component = selected[0]
+        if component not in REPO_LIST_ALL:
+            display_warning(f"Ignoring unknown component {component}.")
+            continue
+        prs.append((component, pull_request))
+
+    return prs
+
+
 def _collect_prs_to_checkout(branch, issue):
     """Return a deduplicated, conflict-checked list of (component, pr_number) pairs.
 
     :raises: SystemExit on conflict.
     """
-    prs = []
-
-    for component, pull_request in branch:
-        component = select_components([component])[0]
-        if component not in REPO_LIST_ALL:
-            display_warning(f"Ignoring unknown component {component}.")
-            continue
-        prs.append((component, pull_request))
+    prs = _resolve_pr_components(branch)
 
     if issue is not None:
         repo, issue_number = issue
@@ -1100,32 +1115,23 @@ def git_merge(branch, base, push):  # noqa: D301
     :type branch: list
     :type push: bool
     """
-    for cpr in branch:
-        component, pull_request = cpr
-        component = select_components(
-            [
-                component,
-            ]
-        )[0]
-        if component in REPO_LIST_ALL:
+    for component, pull_request in _resolve_pr_components(branch):
+        for cmd in [
+            "git fetch upstream",
+            "git diff pr-{0}..upstream/pr/{0} --exit-code".format(pull_request),
+            "git checkout {0}".format(base),
+            "git merge --ff-only upstream/{0}".format(base),
+            "git merge --ff-only upstream/pr/{0}".format(pull_request),
+            "git branch -d pr-{0}".format(pull_request),
+        ]:
+            run_command(cmd, component)
+
+        if push:
             for cmd in [
-                "git fetch upstream",
-                "git diff pr-{0}..upstream/pr/{0} --exit-code".format(pull_request),
-                "git checkout {0}".format(base),
-                "git merge --ff-only upstream/{0}".format(base),
-                "git merge --ff-only upstream/pr/{0}".format(pull_request),
-                "git branch -d pr-{0}".format(pull_request),
+                "git push origin {0}".format(base),
+                "git push upstream {0}".format(base),
             ]:
                 run_command(cmd, component)
-
-            if push:
-                for cmd in [
-                    "git push origin {0}".format(base),
-                    "git push upstream {0}".format(base),
-                ]:
-                    run_command(cmd, component)
-        else:
-            display_warning(f"Ignoring unknown component {component}.")
 
 
 @click.option(
