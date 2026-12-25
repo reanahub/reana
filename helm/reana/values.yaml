@@ -128,6 +128,11 @@ auth:
   endSessionUrl: ""
   deviceAuthorizationUrl: ""
   audience: reana
+  # Optional single audience to request during login and token refresh.
+  # Must match an entry in auth.audience (comma-separated), or in
+  # keycloak.audience when bundled Keycloak is enabled. Empty keeps the
+  # identity provider's default behaviour.
+  requestedAudience: ""
   rolesClaim: reana_roles
   # Ignored when keycloak.enabled=true -- use keycloak.required_role instead.
   requiredRole: "reana:user"
