@@ -351,6 +351,24 @@ spec:
           - name: REANA_AUTH_BFF_ENABLED
             value: {{ .Values.auth.bffEnabled | quote }}
           {{- end }}
+          {{- $requestedAudience := .Values.auth.requestedAudience }}
+          {{- if and (not (kindIs "invalid" $requestedAudience)) (ne (toString $requestedAudience) "") }}
+          {{- $audienceSetting := "auth.audience" }}
+          {{- $audience := .Values.auth.audience }}
+          {{- if .Values.keycloak.enabled }}
+          {{- $audienceSetting = "keycloak.audience" }}
+          {{- $audience = .Values.keycloak.audience }}
+          {{- end }}
+          {{- $acceptedAudiences := list }}
+          {{- range splitList "," (toString $audience) }}
+          {{- $acceptedAudiences = append $acceptedAudiences (trim .) }}
+          {{- end }}
+          {{- if or (not (kindIs "string" $requestedAudience)) (not (has $requestedAudience $acceptedAudiences)) }}
+          {{- fail (printf "auth.requestedAudience must be a single string matching one of the accepted audiences in %s" $audienceSetting) }}
+          {{- end }}
+          - name: REANA_AUTH_REQUESTED_AUDIENCE
+            value: {{ $requestedAudience | quote }}
+          {{- end }}
           # Applies regardless of Keycloak mode: both branches above read
           # requests/sessions the same way once issued a token, so these
           # two are not mode-specific like the endpoints/audience above.

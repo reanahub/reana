@@ -1680,3 +1680,85 @@ def test_cli_loopback_port_is_ignored_with_bundled_keycloak():
     )
 
     assert "REANA_AUTH_CLI_LOOPBACK_PORT" not in environment
+
+
+@pytest.fixture(params=("external", "keycloak"))
+def requested_audience_config(request):
+    """Exercise both issuer modes with different inactive-mode audiences."""
+    if request.param == "external":
+        args = ("-f", str(VALUES_DEV), "-f", str(VALUES_CERN))
+        audience_section = "auth"
+    else:
+        args = ("-f", str(VALUES_DEV))
+        audience_section = "keycloak"
+    values = {
+        "auth": {"audience": "inactive-audience"},
+        "keycloak": {"audience": "inactive-audience"},
+    }
+    return args, audience_section, values
+
+
+@pytest.mark.parametrize("accepted", ("reana-cli", " reana-web, reana-cli, "))
+def test_requested_audience_is_passed_to_reana_server(
+    requested_audience_config, tmp_path, accepted
+):
+    """Select exactly one accepted audience without changing the accepted list."""
+    args, audience_section, values = requested_audience_config
+    values[audience_section]["audience"] = accepted
+    values["auth"]["requestedAudience"] = "reana-cli"
+    values_file = tmp_path / "audience.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+
+    environment = _server_environment(*args, "-f", str(values_file))
+
+    assert environment["REANA_AUTH_REQUESTED_AUDIENCE"]["value"] == "reana-cli"
+    assert environment["REANA_AUTH_AUDIENCE"]["value"] == accepted
+
+
+@pytest.mark.parametrize(
+    "args",
+    (
+        (),
+        ("--set", "auth.requestedAudience="),
+        ("--set", "auth.requestedAudience=null"),
+    ),
+)
+def test_requested_audience_is_not_rendered_when_unset(requested_audience_config, args):
+    """Existing deployments do not start requesting an audience implicitly."""
+    mode_args, _, _ = requested_audience_config
+    environment = _server_environment(
+        *mode_args, "--set", "auth.audience=test-audience", *args
+    )
+
+    assert "REANA_AUTH_REQUESTED_AUDIENCE" not in environment
+
+
+@pytest.mark.parametrize(
+    "requested",
+    (
+        "inactive-audience",
+        "reana",
+        "reana-web,reana-cli",
+        False,
+        0,
+        ["reana-cli"],
+        " reana-cli ",
+    ),
+)
+def test_requested_audience_rejects_invalid_values(
+    requested_audience_config, tmp_path, requested
+):
+    """Reject wrong types, multiple values and non-matching audience strings."""
+    args, audience_section, values = requested_audience_config
+    values[audience_section]["audience"] = "reana-web,reana-cli"
+    values["auth"]["requestedAudience"] = requested
+    values_file = tmp_path / "audience.yaml"
+    values_file.write_text(yaml.safe_dump(values))
+
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _helm_template(*args, "-f", str(values_file))
+
+    assert (
+        "auth.requestedAudience must be a single string matching one of "
+        f"the accepted audiences in {audience_section}.audience"
+    ) in exc_info.value.stderr
