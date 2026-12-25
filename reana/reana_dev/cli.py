@@ -86,7 +86,8 @@ def reana_dev(ctx, timestamps):  # noqa: D301
         $ # example (b): mount sharing /var/reana with host
         $ reana-dev cluster-create -m /var/reana:/var/reana
         $ # example (c): mount sharing /var/reana with host and /cvmfs for jobs
-        $ reana-dev cluster-create -m /var/reana:/var/reana -j /cvmfs:/cvmfs
+        $ reana-dev cluster-create -m /var/reana:/var/reana -m /cvmfs:/cvmfs
+        $ reana-dev cluster-deploy -j /cvmfs:/cvmfs --admin-email john.doe@example.org --admin-password mysecretpassword
         $ # example (d): debug mode with code sharing as well
         $ reana-dev cluster-create -m /var/reana:/var/reana --mode debug
 
