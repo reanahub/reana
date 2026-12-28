@@ -129,7 +129,7 @@ def test_run_example_check_only_passes(
         headings = [lines[i - 1] for i, x in enumerate(lines) if x == "Test matrix:"]
         assert len(headings) == 2 and headings[0] == headings[1]
         assert headings[0].startswith("==> [reana] ")
-        assert result.stdout.endswith("\n\n1 passed\n")
+        assert result.stdout.endswith("kubernetes\n1 passed\n")
         assert result.stderr == ""
         assert result.exit_code == 0
         assert any(
@@ -181,7 +181,7 @@ def test_run_example_check_only_one_fail_one_pass(
                 "--check-only",
             ],
         )
-        assert result.stdout.endswith("\n\n1 passed, 1 failed\n")
+        assert result.stdout.endswith("kubernetes\n1 passed, 1 failed\n")
         assert result.stderr.endswith(
             "Error: Checks failed for workflow root6-roofit-cwl-kubernetes.\n"
         )
@@ -218,7 +218,7 @@ def test_run_example_check_only_reports_unfinished_and_failed_workflows(
             ["run-example", "-c", "r-d-r-roofit", "-w", "cwl", "-w", "yadage"]
             + ["--check-only"],
         )
-    assert result.stdout.endswith("\n\n1 failed, 1 running\n")
+    assert result.stdout.endswith("kubernetes\n1 failed, 1 running\n")
     assert result.stderr == (
         "Warning: Workflow root6-roofit-yadage-kubernetes is still running.\n"
         "Error: Workflow root6-roofit-cwl-kubernetes failed.\n"
@@ -268,7 +268,7 @@ def test_run_example_check_only_without_gherkin_tests(
                 "--check-only",
             ],
         )
-        assert result.output.endswith("\n\n1 passed\n")
+        assert result.output.endswith("kubernetes\n1 passed\n")
         assert result.exit_code == 0
 
 

@@ -979,7 +979,7 @@ def run_example(  # noqa: C901
         )
         # Repeat the command, a section title now, over its results.
         display_heading(
-            f"{original_command or 'Summary'}\n{_get_test_matrix()}\n\n"
+            f"{original_command or 'Summary'}\n{_get_test_matrix()}\n"
             f"{verdict or '0 passed'}",
             component="reana",
         )
