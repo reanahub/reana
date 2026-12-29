@@ -81,7 +81,7 @@ setup(
             "reana-benchmark = reana.reana_benchmark.cli:reana_benchmark",
         ],
     },
-    python_requires=">=3.10",
+    python_requires=">=3.12",
     extras_require=extras_require,
     install_requires=install_requires,
     classifiers=[
