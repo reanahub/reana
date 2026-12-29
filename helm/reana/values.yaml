@@ -592,7 +592,19 @@ dask-kubernetes-operator:
     create: false
     # Change the reana prefix if you opted another prefix in your cluster
     name: reana-infrastructure
+  # Change the reana prefix of the database ConfigMap and Secret names if you
+  # opted another prefix in your cluster
   extraEnv:
+    - name: REANA_COMPONENT_PREFIX
+      valueFrom:
+        configMapKeyRef:
+          name: reana-config
+          key: REANA_COMPONENT_PREFIX
+    - name: REANA_RUNTIME_KUBERNETES_NAMESPACE
+      valueFrom:
+        configMapKeyRef:
+          name: reana-config
+          key: REANA_RUNTIME_KUBERNETES_NAMESPACE
     - name: REANA_DB_NAME
       valueFrom:
         configMapKeyRef:

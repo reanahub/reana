@@ -9,6 +9,7 @@ metadata:
   namespace: {{ .Release.Namespace }}
 data:
   REANA_COMPONENT_PREFIX: {{ include "reana.prefix" . | quote }}
+  REANA_RUNTIME_KUBERNETES_NAMESPACE: {{ .Values.namespace_runtime | default .Release.Namespace | quote }}
   ui-config.yaml: |
     announcement: {{ .Values.components.reana_ui.announcement | quote | default "null"  }}
     polling_secs: {{ .Values.components.reana_ui.polling_secs | default 15 }}
