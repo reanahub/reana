@@ -108,6 +108,7 @@ class E2E:
         self.access_token = None
         self.user_ids = []
         self.runtime_namespace = args.namespace
+        self.component_prefix = args.release
         self.realm = None
         self.required_role = None
 
@@ -389,7 +390,9 @@ class E2E:
                     "get",
                     "pods",
                     "-l",
-                    f"reana-run-batch-workflow-uuid={self.workflow_uuid}",
+                    f"reana.io/workflow-uuid={self.workflow_uuid},"
+                    "reana.io/runtime=batch,"
+                    f"app.kubernetes.io/instance={self.component_prefix}",
                     "-o",
                     "json",
                 ]
@@ -476,6 +479,9 @@ class E2E:
             self.server_deployment,
             "REANA_RUNTIME_KUBERNETES_NAMESPACE",
             container="rest-api",
+        )
+        self.component_prefix = self.pod_env(
+            self.server_deployment, "REANA_COMPONENT_PREFIX", container="rest-api"
         )
         primary_id = self.create_keycloak_user(self.primary_email, with_role=True)
         denied_id = self.create_keycloak_user(self.denied_email, with_role=False)

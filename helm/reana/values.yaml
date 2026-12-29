@@ -951,8 +951,8 @@ fluent-bit:
           Remove_key kubernetes.labels.batch.kubernetes.io/controller-uid
           Remove_key kubernetes.labels.batch.kubernetes.io/job-name
           Remove_key kubernetes.labels.controller-uid
-          Remove_key kubernetes.labels.reana-run-job-workflow-uuid
-          Remove_key kubernetes.labels.reana_workflow_mode
+          Remove_key kubernetes.labels.reana.io/runtime
+          Remove_key kubernetes.labels.app.kubernetes.io/instance
           Remove_key kubernetes.annotations.*
           Remove_key kubernetes.host
           Remove_key kubernetes.container_name
@@ -960,11 +960,6 @@ fluent-bit:
           Remove_key kubernetes.container_hash
           Remove_key kubernetes.container_image
           Remove_key _p
-
-      [FILTER]
-          Name record_modifier
-          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-job-*
-          Remove_key kubernetes.labels.reana-run-batch-workflow-uuid
 
       [FILTER]
           Name record_modifier

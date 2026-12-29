@@ -206,8 +206,8 @@ fi
 
 policy_selector=$(kubectl -n "${kubernetes_namespace}" get networkpolicy \
     "${policy_name}" \
-    -o go-template='{{len .spec.podSelector.matchLabels}}|{{index .spec.podSelector.matchLabels "app"}}|{{index .spec.podSelector.matchLabels "reana_workflow_mode"}}|{{index .spec.podSelector.matchLabels "app.kubernetes.io/instance"}}')
-expected_policy_selector="3|reana-run-validation|spec-validation|${instance_name}"
+    -o go-template='{{len .spec.podSelector.matchLabels}}|{{index .spec.podSelector.matchLabels "reana.io/runtime"}}|{{index .spec.podSelector.matchLabels "app.kubernetes.io/instance"}}')
+expected_policy_selector="2|validation|${instance_name}"
 if [ "${policy_selector}" != "${expected_policy_selector}" ]; then
     print_error "NetworkPolicy '${policy_name}' has an unexpected pod selector."
     echo "Expected: ${expected_policy_selector}" >&2
@@ -239,8 +239,7 @@ metadata:
   name: ${probe_pod_name}
   namespace: ${kubernetes_namespace}
   labels:
-    app: reana-run-validation
-    reana_workflow_mode: spec-validation
+    reana.io/runtime: validation
     app.kubernetes.io/instance: ${instance_name}
 spec:
   automountServiceAccountToken: false
@@ -348,7 +347,7 @@ spec:
 EOF
 
 if ! kubectl -n "${kubernetes_namespace}" get pod \
-    -l "app=reana-run-validation,reana_workflow_mode=spec-validation,app.kubernetes.io/instance=${instance_name}" \
+    -l "reana.io/runtime=validation,app.kubernetes.io/instance=${instance_name}" \
     -o name | grep -Fxq "pod/${probe_pod_name}"; then
     print_error "NetworkPolicy selector does not select probe pod '${probe_pod_name}'."
     exit 1
