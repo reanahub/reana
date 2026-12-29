@@ -10,6 +10,7 @@
 
 from __future__ import absolute_import, print_function
 
+import importlib.metadata
 import os
 from pathlib import Path
 import subprocess
@@ -392,9 +393,21 @@ def test_client_install_propagates_go_failures(tmp_path, failure_stage):
     assert mock_run_command.call_count == (3 if failure_stage == "build" else 4)
 
 
-def test_client_uninstall_removes_both_clients(tmp_path):
+@pytest.mark.parametrize(
+    "installed_former_packages, expected_packages",
+    [
+        ([], ["reana-commons", "reana-client"]),
+        (["reana-db"], ["reana-commons", "reana-client", "reana-db"]),
+    ],
+)
+def test_client_uninstall_removes_both_clients(
+    tmp_path, installed_former_packages, expected_packages
+):
     """Test that client-uninstall removes Python packages and the Go binary."""
-    from reana.config import REPO_LIST_CLIENT
+
+    def distribution(package):
+        if package not in installed_former_packages:
+            raise importlib.metadata.PackageNotFoundError(package)
 
     source_directories = _create_client_source_directories(tmp_path)
     scripts_dir = tmp_path / "bin"
@@ -406,13 +419,13 @@ def test_client_uninstall_removes_both_clients(tmp_path):
     ), patch("reana.reana_dev.client.get_scripts_dir", return_value=scripts_dir), patch(
         "reana.reana_dev.client.shutil.which", return_value="/usr/bin/make"
     ), patch(
+        "reana.reana_dev.client.importlib.metadata.distribution",
+        side_effect=distribution,
+    ), patch(
         "reana.reana_dev.client.run_command"
     ) as mock_run_command:
         result = CliRunner().invoke(reana_dev, ["client-uninstall"])
 
-    python_components = [
-        component for component in REPO_LIST_CLIENT if component != "reana-client-go"
-    ]
     assert result.exit_code == 0
     assert mock_run_command.call_args_list == [
         call(
@@ -422,7 +435,7 @@ def test_client_uninstall_removes_both_clients(tmp_path):
                 "pip",
                 "uninstall",
                 "-y",
-                *python_components,
+                *expected_packages,
             ],
             "reana",
         ),
@@ -459,6 +472,9 @@ def test_client_uninstall_skips_go_without_make(tmp_path):
         side_effect=lambda component: str(source_directories[component]),
     ), patch("reana.reana_dev.client.get_scripts_dir", return_value=scripts_dir), patch(
         "reana.reana_dev.client.shutil.which", return_value=None
+    ), patch(
+        "reana.reana_dev.client._get_installed_former_client_packages",
+        return_value=[],
     ), patch(
         "reana.reana_dev.client.run_command"
     ) as mock_run_command:

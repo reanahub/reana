@@ -8,6 +8,7 @@
 
 """`reana-dev`'s command line client commands."""
 
+import importlib.metadata
 import os
 from pathlib import Path
 import shutil
@@ -75,6 +76,22 @@ def _get_python_client_components():
     return components
 
 
+FORMER_CLIENT_PACKAGES = ["reana-db"]
+"""Python packages that former versions of ``client-install`` also installed."""
+
+
+def _get_installed_former_client_packages():
+    """Return the former client packages that are still installed."""
+    installed = []
+    for package in FORMER_CLIENT_PACKAGES:
+        try:
+            importlib.metadata.distribution(package)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        installed.append(package)
+    return installed
+
+
 def _install_go_clients(scripts_dir):
     """Install checked-out Go clients into the current scripts directory."""
     for component in REPO_LIST_CLIENT:
@@ -124,15 +141,20 @@ def client_install():  # noqa: D301
 def client_uninstall():  # noqa: D301
     """Uninstall REANA command line clients and their dependencies.
 
-    Go client removal is skipped with a warning if make is unavailable.
+    Packages that former versions of ``client-install`` also installed, such as
+    reana-db, are uninstalled too, so that the remaining packages stay
+    consistent. Go client removal is skipped with a warning if make is
+    unavailable.
     """
     scripts_dir = get_scripts_dir()
     _ensure_client_components_checked_out()
 
-    python_components = _get_python_client_components()
-    if python_components:
+    python_packages = (
+        _get_python_client_components() + _get_installed_former_client_packages()
+    )
+    if python_packages:
         run_command(
-            [sys.executable, "-m", "pip", "uninstall", "-y", *python_components],
+            [sys.executable, "-m", "pip", "uninstall", "-y", *python_packages],
             "reana",
         )
     run_command([sys.executable, "-m", "pip", "check"], "reana")
