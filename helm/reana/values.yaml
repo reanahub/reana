@@ -814,6 +814,12 @@ opensearch:
 # FluentBit chart values.yaml
 fluent-bit:
   enabled: false
+  env:
+    - name: REANA_COMPONENT_PREFIX
+      valueFrom:
+        configMapKeyRef:
+          name: reana-config
+          key: REANA_COMPONENT_PREFIX
   inputConfig:
     refreshInterval: 2
     rotateWait: 5
@@ -853,7 +859,7 @@ fluent-bit:
     inputs: |
       [INPUT]
           Name tail
-          Path /var/log/containers/reana-run-job-*
+          Path /var/log/containers/${REANA_COMPONENT_PREFIX}-run-job-*
           multiline.parser docker, cri
           Tag kube.*
           Skip_Long_Lines {{ .Values.inputConfig.skipLongLines }}
@@ -863,7 +869,7 @@ fluent-bit:
 
       [INPUT]
           Name tail
-          Path /var/log/containers/reana-run-batch-*
+          Path /var/log/containers/${REANA_COMPONENT_PREFIX}-run-batch-*
           multiline.parser docker, cri
           Tag kube.*
           Skip_Long_Lines {{ .Values.inputConfig.skipLongLines }}
@@ -873,7 +879,7 @@ fluent-bit:
 
       [INPUT]
           Name tail
-          Path /var/log/containers/{{ include "reana.prefix" . }}-run-dask-*
+          Path /var/log/containers/${REANA_COMPONENT_PREFIX}-run-dask-*
           multiline.parser docker, cri
           Tag kube.*
           Skip_Long_Lines {{ .Values.inputConfig.skipLongLines }}
@@ -895,7 +901,7 @@ fluent-bit:
 
       [FILTER]
           Name parser
-          Match kube.var.log.containers.reana-run-batch-*job-controller*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-batch-*job-controller*
           Key_name log
           Parser reana-capture
           Reserve_Data On
@@ -903,7 +909,7 @@ fluent-bit:
 
       [FILTER]
           Name grep
-          Match kube.var.log.containers.reana-run-batch-*job-controller*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-batch-*job-controller*
           Logical_Op or
           Regex level ERROR
           Regex level WARNING
@@ -945,19 +951,19 @@ fluent-bit:
 
       [FILTER]
           Name record_modifier
-          Match kube.var.log.containers.reana-run-job-*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-job-*
           Remove_key kubernetes.labels.reana-run-batch-workflow-uuid
 
       [FILTER]
           Name record_modifier
-          Match kube.var.log.containers.reana-run-batch-*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-batch-*
           Remove_key kubernetes.labels.job-name
 
     ## https://docs.fluentbit.io/manual/pipeline/outputs
     outputs: |
       [OUTPUT]
           Name opensearch
-          Match kube.var.log.containers.reana-run-job-*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-job-*
           Host {{ .Values.outputConfig.host }}
           {{- if .Values.outputConfig.httpPasswd }}
           HTTP_User {{ .Values.outputConfig.httpUser }}
@@ -975,7 +981,7 @@ fluent-bit:
 
       [OUTPUT]
           Name opensearch
-          Match kube.var.log.containers.reana-run-batch-*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-batch-*
           Host {{ .Values.outputConfig.host }}
           {{- if .Values.outputConfig.httpPasswd }}
           HTTP_User {{ .Values.outputConfig.httpUser }}
@@ -993,7 +999,7 @@ fluent-bit:
 
       [OUTPUT]
           Name opensearch
-          Match kube.var.log.containers.{{ include "reana.prefix" . }}-run-dask-*
+          Match kube.var.log.containers.${REANA_COMPONENT_PREFIX}-run-dask-*
           Host {{ .Values.outputConfig.host }}
           {{- if .Values.outputConfig.httpPasswd }}
           HTTP_User {{ .Values.outputConfig.httpUser }}
