@@ -169,7 +169,10 @@ def test_cluster_deploy(
     runner = CliRunner()
     result = runner.invoke(cluster_deploy, options)
     assert run_command_mock.call_count == run_command_count
-    assert run_command_mock.call_args_list == run_command_calls
+    # Compare the commands; `display_cmd` is checked separately.
+    assert [c.args for c in run_command_mock.call_args_list] == [
+        c.args for c in run_command_calls
+    ]
     assert result.exit_code == exit_code
     assert open_mock.call_count == len(open_calls)
     assert open_mock.call_args_list == open_calls
@@ -222,19 +225,22 @@ def test_cluster_deploy_with_multiple_values(
     )
 
     assert result.exit_code == 0
-    assert run_command_mock.call_args_list[3] == call(
-        "cat <<EOF | helm install reana helm/reana -n default --create-namespace --wait -f -\n"
-        "components:\n"
-        "  reana_server:\n"
-        "    environment:\n"
-        "      REANA_RATELIMIT_SLOW: new\n"
-        "  reana_ui:\n"
-        "    enabled: false\n"
-        "debug:\n"
-        "  enabled: true\n"
-        "\n"
-        "EOF",
-        "reana",
+    assert (
+        run_command_mock.call_args_list[3].args
+        == call(
+            "cat <<EOF | helm install reana helm/reana -n default --create-namespace --wait -f -\n"
+            "components:\n"
+            "  reana_server:\n"
+            "    environment:\n"
+            "      REANA_RATELIMIT_SLOW: new\n"
+            "  reana_ui:\n"
+            "    enabled: false\n"
+            "debug:\n"
+            "  enabled: true\n"
+            "\n"
+            "EOF",
+            "reana",
+        ).args
     )
     assert open_mock.call_args_list == [
         call("/code/src/reana/base.yaml"),
@@ -289,6 +295,14 @@ def test_cluster_deploy_passes_helm_set_values_after_values_files(
     assert (
         "--set 'secrets.auth.REANA_AUTH_WEB_CLIENT_SECRET=secret;value'" in helm_install
     )
+    assert (
+        run_command_mock.call_args_list[3]
+        .kwargs["display_cmd"]
+        .endswith(
+            " -f - --set 'auth.clientId=***' --set 'auth.webClientId=***'"
+            " --set 'secrets.auth.REANA_AUTH_WEB_CLIENT_SECRET=***'"
+        )
+    )
 
 
 @patch("reana.reana_dev.cluster.get_srcdir")
@@ -319,12 +333,12 @@ def test_cluster_deploy_colima_prepares_var_reana(
     )
 
     assert result.exit_code == 0
-    assert run_command_mock.call_args_list[:2] == [
-        call(
+    assert [c.args for c in run_command_mock.call_args_list[:2]] == [
+        (
             "colima exec -- sh -c 'sudo mkdir -p /var/reana && sudo chmod g+rwx /var/reana'",
             "reana",
         ),
-        call("helm dep update helm/reana", "reana"),
+        ("helm dep update helm/reana", "reana"),
     ]
 
 
@@ -383,3 +397,29 @@ def test_cluster_undeploy_waits_for_release_deletion_before_cleanup(
         "helm uninstall reana -n default --cascade foreground --wait"
     )
     assert commands[-1] == cleanup_command
+
+
+@patch("builtins.open", new_callable=mock_open, read_data="")
+@patch("reana.reana_dev.cluster.get_srcdir", return_value="/code/src/reana")
+@patch("reana.reana_dev.cluster.run_command")
+def test_cluster_deploy_hides_admin_password_and_helm_values(
+    run_command_mock, get_srcdir_mock, open_mock
+):
+    """Show neither the admin password nor the Helm values in headings."""
+    from reana.reana_dev.cluster import cluster_deploy
+
+    result = CliRunner().invoke(
+        cluster_deploy,
+        ["--admin-email", "john.doe@reana.io", "--admin-password", "s3cr3t"],
+    )
+    assert result.exit_code == 0, result.output
+    shown = {
+        c.args[0]: c.kwargs.get("display_cmd") for c in run_command_mock.call_args_list
+    }
+    helm_install = next(cmd for cmd in shown if "helm install" in cmd)
+    assert shown[helm_install] == (
+        "helm install reana helm/reana -n default --create-namespace --wait -f -"
+    )
+    create_admin_user = next(cmd for cmd in shown if "create-admin-user" in cmd)
+    assert create_admin_user.endswith(" s3cr3t")
+    assert shown[create_admin_user].endswith(" john.doe@reana.io ***")

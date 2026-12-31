@@ -8,6 +8,8 @@
 
 """Helper scripts for REANA developers. Run `reana-dev --help` for help."""
 
+import os
+
 import click
 
 from reana.reana_dev.client import client_commands_list
@@ -21,11 +23,18 @@ from reana.reana_dev.python import python_commands_list
 from reana.reana_dev.release import release_commands_list
 from reana.reana_dev.run import run_commands_list
 from reana.reana_dev.srcdir import srcdir_commands_list
+from reana.reana_dev.utils import resolve_timestamps, set_timestamps
 from reana.reana_dev.wiki import wiki_commands_list
 
 
 @click.group()
-def reana_dev():  # noqa: D301
+@click.option(
+    "--timestamps/--no-timestamps",
+    default=None,
+    help="Show UTC timestamps in headings. [default: on in CI, else off]",
+)
+@click.pass_context
+def reana_dev(ctx, timestamps):  # noqa: D301
     """Run REANA development and integration commands.
 
     How to prepare your environment:
@@ -187,7 +196,10 @@ def reana_dev():  # noqa: D301
         $ reana-dev git-submodule --update
 
     """
-    pass
+    set_timestamps(resolve_timestamps(timestamps))
+    # Click does not know NO_COLOR; subcommands inherit the context colour.
+    if os.environ.get("NO_COLOR"):
+        ctx.color = False
 
 
 @click.command()

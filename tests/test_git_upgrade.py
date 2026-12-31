@@ -60,7 +60,7 @@ def test_create_branch_exact_upstream(mock_run, mock_select, mock_exists, mock_d
     mock_run.assert_any_call(["git", "checkout", "-"], COMPONENT)
 
 
-@patch("reana.reana_dev.git.display_message")
+@patch("reana.reana_dev.git.display_warning")
 @patch("reana.reana_dev.git.branch_exists", return_value=False)
 @patch("reana.reana_dev.git.select_components", return_value=[COMPONENT])
 @patch("reana.reana_dev.git.run_command")
@@ -74,8 +74,7 @@ def test_missing_upstream_branch_skipped(
 
     assert result.exit_code == 0
     mock_display.assert_called_once_with(
-        f"Branch {BASE} does not exist in upstream, skipping.",
-        component=COMPONENT,
+        f"Branch {BASE} does not exist in upstream {COMPONENT}, skipping."
     )
     called_cmds = [c.args[0] for c in mock_run.call_args_list]
     assert ["git", "fetch", "upstream"] not in called_cmds

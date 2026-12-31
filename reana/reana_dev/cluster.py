@@ -17,11 +17,14 @@ import click
 import yaml
 
 from reana.reana_dev.utils import (
+    display_error,
     display_message,
+    display_warning,
     find_reana_srcdir,
     find_standard_component_name,
     get_srcdir,
     print_colima_start_help,
+    reana_dev_command,
     run_command,
     validate_mode_option,
 )
@@ -39,12 +42,10 @@ def volume_mounts_to_list(ctx, param, value):
             for op in value
         ]
     except ValueError:
-        click.secho(
-            '[ERROR] Option "{0}" is not valid. '
-            'It must follow format "param=value".'.format(" ".join(value)),
-            err=True,
-            fg="red",
-        ),
+        display_error(
+            'Option "{0}" is not valid. '
+            'It must follow format "param=value".'.format(" ".join(value))
+        )
         sys.exit(1)
 
 
@@ -182,11 +183,10 @@ def cluster_create(
             if "var/reana" in mount_targets or "var" in mount_targets:
                 pass
             else:
-                click.echo(
-                    "[ERROR] For multi-node deployments, one has to use a shared storage volume for cluster nodes."
-                )
-                click.echo(
-                    "[ERROR] Example: reana-dev cluster-create -m /var/reana:/var/reana --worker-nodes 2."
+                display_error(
+                    "For multi-node deployments, one has to use a shared storage "
+                    "volume for cluster nodes.\nExample: reana-dev cluster-create "
+                    "-m /var/reana:/var/reana --worker-nodes 2."
                 )
                 sys.exit(1)
 
@@ -228,21 +228,20 @@ def cluster_create(
             "reana",
         )
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
 
     # pull Docker images
     if mode in ("releasepypi", "latest", "debug"):
         for cmd in [
-            "reana-dev docker-pull -c reana",
+            reana_dev_command("docker-pull -c reana"),
         ]:
             run_command(cmd, "reana")
         if kubernetes == "kind":
             for cmd in [
-                "reana-dev kind-load-docker-image -c reana",
+                reana_dev_command("kind-load-docker-image -c reana"),
             ]:
                 run_command(cmd, "reana")
 
@@ -295,9 +294,9 @@ def cluster_build(
     cmds = []
     # initalise common submodules
     if mode in ("latest", "debug"):
-        cmds.append("reana-dev git-submodule --update")
+        cmds.append(reana_dev_command("git-submodule --update"))
     # build Docker images
-    cmd = "reana-dev docker-build"
+    cmd = reana_dev_command("docker-build")
     if exclude_components:
         cmd += " --exclude-components {}".format(exclude_components)
     for arg in build_arg:
@@ -311,7 +310,7 @@ def cluster_build(
     if not skip_load and mode in ("releasepypi", "latest", "debug"):
         # load built Docker images into cluster
         if kubernetes == "kind":
-            cmd = "reana-dev kind-load-docker-image -c CLUSTER"
+            cmd = reana_dev_command("kind-load-docker-image -c CLUSTER")
             if exclude_components:
                 cmd += " --exclude-components {}".format(exclude_components)
             cmds.append(cmd)
@@ -461,14 +460,26 @@ def cluster_deploy(
 
     # set arbitrary big value for `width` to prevent PyYAML from wrapping long lines
     values_yaml = yaml.dump(values_dict, width=100000) if values_dict else ""
-    helm_set_args = " ".join(f"--set {shlex.quote(value)}" for value in helm_set_values)
-    if helm_set_args:
-        helm_set_args = f" {helm_set_args}"
-    helm_install = (
-        f"cat <<EOF | helm install {instance_name} helm/reana -n {namespace} "
-        f"--create-namespace --wait -f -{helm_set_args}\n{values_yaml}\nEOF"
+    helm_install_base = (
+        f"helm install {instance_name} helm/reana -n {namespace} "
+        "--create-namespace --wait -f -"
+    )
+    helm_install = helm_install_base + "".join(
+        f" --set {shlex.quote(value)}" for value in helm_set_values
+    )
+    helm_install = f"cat <<EOF | {helm_install}\n{values_yaml}\nEOF"
+    # Show the Helm command without the values, which may hold secrets.
+    helm_install_display = helm_install_base + "".join(
+        f" --set {shlex.quote(value.partition('=')[0] + '=***')}"
+        for value in helm_set_values
+    )
+    create_admin_user = os.path.join(
+        get_srcdir("reana"),
+        f"scripts/create-admin-user.sh {namespace} {instance_name} {admin_email}",
     )
 
+    # Commands, optionally with the text to show instead, e.g. without the
+    # Helm values or passwords.
     cmds = []
     if kubernetes == "colima/k3s":
         # Let infrastructure pods that run as non-root with GID 0, such as
@@ -478,27 +489,24 @@ def cluster_deploy(
             "colima exec -- sh -c 'sudo mkdir -p /var/reana && sudo chmod g+rwx /var/reana'"
         )
     elif kubernetes != "kind":
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
     if mode in ("debug"):
-        cmds.append("reana-dev python-install-eggs")
-        cmds.append("reana-dev git-submodule --update")
+        cmds.append(reana_dev_command("python-install-eggs"))
+        cmds.append(reana_dev_command("git-submodule --update"))
     cmds.extend(
         [
             "helm dep update helm/reana",
-            helm_install,
+            (helm_install, helm_install_display),
             f"kubectl config set-context --current --namespace={namespace}",
-            os.path.join(
-                get_srcdir("reana"),
-                f"scripts/create-admin-user.sh {namespace} {instance_name} {admin_email} {admin_password}",
-            ),
+            (f"{create_admin_user} {admin_password}", f"{create_admin_user} ***"),
         ]
     )
     for cmd in cmds:
-        run_command(cmd, "reana")
+        cmd, display_cmd = cmd if isinstance(cmd, tuple) else (cmd, None)
+        run_command(cmd, "reana", display_cmd=display_cmd)
 
 
 @cluster_commands.command(name="cluster-undeploy")
@@ -539,9 +547,8 @@ def cluster_undeploy(namespace, instance_name, kubernetes):  # noqa: D301
             ]:
                 run_command(cmd, "reana")
         else:
-            display_message(
-                f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-                "reana",
+            display_error(
+                f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
             )
             sys.exit(1)
     else:
@@ -564,9 +571,8 @@ def cluster_stop(kubernetes):
         cmd = "docker stop kind-control-plane"
         run_command(cmd, "reana")
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
 
@@ -586,9 +592,8 @@ def cluster_start(kubernetes):
         cmd = "docker start kind-control-plane"
         run_command(cmd, "reana")
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
 
@@ -608,9 +613,8 @@ def cluster_pause(kubernetes):
         cmd = "docker pause kind-control-plane"
         run_command(cmd, "reana")
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
 
@@ -630,9 +634,8 @@ def cluster_unpause(kubernetes):
         cmd = "docker unpause kind-control-plane"
         run_command(cmd, "reana")
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
 
@@ -665,9 +668,8 @@ def cluster_delete(mounts, kubernetes):  # noqa: D301
     elif kubernetes == "kind":
         cmds.append("kind delete cluster")
     else:
-        display_message(
-            f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-            "reana",
+        display_error(
+            f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
         )
         sys.exit(1)
     # remove only local paths where cluster path starts with /var/reana for safety
@@ -681,16 +683,15 @@ def cluster_delete(mounts, kubernetes):  # noqa: D301
             elif kubernetes == "kind":
                 cmds.append("sudo /bin/rm -rf {}/*".format(local_path))
             else:
-                display_message(
-                    f"[ERROR] Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'. Exiting.",
-                    "reana",
+                display_error(
+                    f"Unsupported --kubernetes option value '{kubernetes}'. Must be 'kind' [default] or 'colima/k3s'."
                 )
                 sys.exit(1)
         else:
             msg = "Directory {} will not be deleted for safety reasons.".format(
                 local_path
             )
-            display_message(msg, "reana")
+            display_warning(msg)
     # execute commands
     for cmd in cmds:
         run_command(cmd, "reana")

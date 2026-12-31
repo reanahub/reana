@@ -175,3 +175,23 @@ a null value counts as missing.
 {{- end -}}
 {{- $perBackend | toJson -}}
 {{- end -}}
+
+{{/*
+Render the database connection settings as JSON.
+
+Other settings are rejected, because the values are stored in a ConfigMap,
+which must not contain passwords. A null value counts as missing.
+*/}}
+{{- define "reana.databaseConnectionSettings" -}}
+{{- $supported := list "SQLALCHEMY_MAX_OVERFLOW" "SQLALCHEMY_POOL_PRE_PING" "SQLALCHEMY_POOL_RECYCLE" "SQLALCHEMY_POOL_SIZE" "SQLALCHEMY_POOL_TIMEOUT" -}}
+{{- $settings := dict -}}
+{{- range $key, $value := .Values.components.reana_db.environment -}}
+{{- if not (has $key $supported) -}}
+{{- fail (printf "components.reana_db.environment.%s is not supported, use only %s" $key (join ", " $supported)) -}}
+{{- end -}}
+{{- if not (kindIs "invalid" $value) -}}
+{{- $_ := set $settings $key $value -}}
+{{- end -}}
+{{- end -}}
+{{- $settings | toJson -}}
+{{- end -}}

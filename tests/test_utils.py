@@ -328,3 +328,194 @@ class TestBumpComponentVersion:
 
         with pytest.raises(Exception, match="Cannot detect the current version"):
             utils.bump_component_version("reana-datastore-s3fs", next_version="0.0.1")
+
+
+@pytest.fixture
+def timestamps():
+    """Restore the timestamp choice after a test changes it."""
+    from reana.reana_dev import utils
+
+    saved = utils.timestamps_enabled()
+    yield utils
+    utils.set_timestamps(saved)
+
+
+@pytest.mark.parametrize(
+    "option, ci, expected",
+    [
+        (None, None, False),
+        (None, "", False),
+        (None, "0", False),
+        (None, "false", False),
+        (None, "FALSE", False),
+        (None, "true", True),
+        (None, "1", True),
+        (False, "true", False),
+        (True, None, True),
+    ],
+)
+def test_resolve_timestamps(monkeypatch, option, ci, expected):
+    """Timestamps are on in CI unless an option overrides the choice."""
+    from reana.reana_dev.utils import resolve_timestamps
+
+    if ci is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", ci)
+    assert resolve_timestamps(option) is expected
+
+
+@pytest.mark.parametrize(
+    "enabled, ci, expected",
+    [
+        (False, None, "reana-dev docker-build"),
+        (True, "true", "reana-dev docker-build"),
+        (True, None, "reana-dev --timestamps docker-build"),
+        (False, "true", "reana-dev --no-timestamps docker-build"),
+    ],
+)
+def test_reana_dev_command_keeps_timestamp_choice(
+    monkeypatch, timestamps, enabled, ci, expected
+):
+    """Nested calls get a timestamp option only when CI would not agree."""
+    if ci is None:
+        monkeypatch.delenv("CI", raising=False)
+    else:
+        monkeypatch.setenv("CI", ci)
+    timestamps.set_timestamps(enabled)
+    assert timestamps.reana_dev_command("docker-build") == expected
+
+
+def test_headings_go_to_stdout_and_problems_to_stderr(monkeypatch, capsys, timestamps):
+    """Headings carry the scope; outcomes and problems are plain prose."""
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    timestamps.set_timestamps(False)
+    timestamps.display_command("git status", "reana-db")
+    timestamps.display_heading("Loading items")
+    timestamps.display_success("Done.")
+    timestamps.display_warning("Skipping reana-ui.")
+    timestamps.display_error("Failed.")
+    captured = capsys.readouterr()
+    assert captured.out == ("==> [reana-db] git status\n==> Loading items\nDone.\n")
+    assert captured.err == "Warning: Skipping reana-ui.\nError: Failed.\n"
+
+
+def test_headings_show_utc_timestamps(monkeypatch, capsys, timestamps):
+    """Timestamps are in UTC with a trailing Z."""
+    import re
+
+    timestamps.set_timestamps(True)
+    timestamps.display_command("git status", "reana-db")
+    assert re.fullmatch(
+        r"==> \[\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ\] \[reana-db\] git status\n",
+        capsys.readouterr().out,
+    )
+
+
+def test_no_color_disables_colour_on_a_terminal(monkeypatch, timestamps):
+    """NO_COLOR keeps the output plain even where colour is forced."""
+    from click.testing import CliRunner
+    import click
+
+    @click.command()
+    def render():
+        timestamps.display_heading("Loading items")
+        timestamps.display_error("Failed.")
+
+    timestamps.set_timestamps(False)
+    coloured = CliRunner().invoke(render, color=True)
+    assert "\x1b[" in coloured.output
+    monkeypatch.setenv("NO_COLOR", "1")
+    plain = CliRunner().invoke(render, color=True)
+    assert plain.output == "==> Loading items\nError: Failed.\n"
+
+
+def test_multiline_heading_keeps_the_body_in_regular_type(monkeypatch, timestamps):
+    """Only the first line of a heading is bold; the lines below are plain."""
+    from click.testing import CliRunner
+    import click
+
+    @click.command()
+    def render():
+        timestamps.display_heading("Title\nBody line\n  - item", "reana")
+
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    timestamps.set_timestamps(False)
+    output = CliRunner().invoke(render, color=True).output
+    assert output.endswith("\x1b[0m\nBody line\n  - item\n")
+    assert click.unstyle(output) == "==> [reana] Title\nBody line\n  - item\n"
+    # The component takes the colour of the arrow.
+    assert output.startswith("\x1b[34m\x1b[1m==> \x1b[0m\x1b[34m\x1b[1m[reana] ")
+
+
+def test_run_command_reports_failing_command(capsys, timestamps):
+    """A failing command ends with an error naming its exit status."""
+    from reana.reana_dev.utils import run_command
+
+    timestamps.set_timestamps(False)
+    with pytest.raises(SystemExit) as exc_info:
+        run_command("exit 3", "reana")
+    assert exc_info.value.code == 3
+    captured = capsys.readouterr()
+    assert captured.out == "==> [reana] exit 3\n"
+    assert captured.err == "Error: Command `exit 3` exited with status 3.\n"
+
+
+def test_run_command_explains_exit_after_unannounced_command(capsys, timestamps):
+    """An unannounced command that stops reana-dev still gets an error."""
+    import subprocess
+
+    from reana.reana_dev.utils import run_command
+
+    timestamps.set_timestamps(False)
+    with pytest.raises(SystemExit):
+        run_command("exit 4", "reana", display=False)
+    # Without a heading above, the error names the component.
+    assert (
+        capsys.readouterr().err
+        == "Error: Command `exit 4` in reana exited with status 4.\n"
+    )
+    with pytest.raises(subprocess.CalledProcessError):
+        run_command("exit 5", "reana", display=False, exit_on_error=False)
+    assert capsys.readouterr().err == ""
+
+
+def test_run_command_shows_display_text_instead_of_command(capsys, timestamps):
+    """A display text keeps secrets out of the heading and the error."""
+    from reana.reana_dev.utils import run_command
+
+    with pytest.raises(SystemExit):
+        run_command("exit 3 # s3cr3t", "reana", display_cmd="exit 3 # ***")
+    captured = capsys.readouterr()
+    assert "s3cr3t" not in captured.out + captured.err
+    assert captured.out == "==> [reana] exit 3 # ***\n"
+
+
+@pytest.mark.parametrize(
+    "items, expected",
+    [([], ""), (["a"], "a"), (["a", "b"], "a and b"), (["a", "b", "c"], "a, b and c")],
+)
+def test_join_in_prose(items, expected):
+    """Lists read as English prose."""
+    from reana.reana_dev.utils import join_in_prose
+
+    assert join_in_prose(items) == expected
+
+
+def test_excluded_components_are_named_in_prose(capsys, timestamps):
+    """Excluded and unknown components are listed in the order given."""
+    timestamps.set_timestamps(False)
+    selection = {"reana-server", "reana-db", "reana-ui"}
+    remaining = timestamps.exclude_components_from_selection(
+        selection, ["r-ui", "reana-db"]
+    )
+    assert remaining == {"reana-server"}
+    assert capsys.readouterr().out == "==> Excluding reana-ui and reana-db.\n"
+    with pytest.raises(SystemExit):
+        timestamps.exclude_components_from_selection(
+            {"reana-server"}, ["reana-ui", "reana-db"]
+        )
+    assert (
+        capsys.readouterr().err == "Error: Unknown components to exclude: "
+        "reana-ui, reana-db.\n"
+    )

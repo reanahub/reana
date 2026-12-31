@@ -33,8 +33,8 @@ def clear_terminal_session_environment(monkeypatch, tmp_path):
     monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "data"))
 
 
-def test_srcdir_output_uses_homebrew_style_visual_hierarchy():
-    """Use blue headings, green success markers, and left-aligned details."""
+def test_srcdir_output_uses_visual_hierarchy():
+    """Use blue headings, and regular lines for details and outcomes."""
 
     @click.command()
     def render_output():
@@ -48,10 +48,10 @@ def test_srcdir_output_uses_homebrew_style_visual_hierarchy():
 
     assert result.exit_code == 0, result.output
     assert result.output == (
-        "\x1b[34m==>\x1b[0m \x1b[1mAuditing srcdir test-bar\x1b[0m\n"
+        "\x1b[34m\x1b[1m==> \x1b[0m\x1b[1mAuditing srcdir test-bar\x1b[0m\n"
         "Location     /tmp/test-bar\n"
-        "\x1b[32m✓\x1b[0m Teardown audit found no unretained work\n"
-        "\x1b[33mWarning:\x1b[0m Teardown audit found unretained work\n"
+        "Teardown audit found no unretained work\n"
+        "\x1b[33m\x1b[1mWarning:\x1b[0m Teardown audit found unretained work\n"
         "\x1b[36m$ \x1b[0mreana-dev srcdir-workon test-bar\n"
     )
 
@@ -68,7 +68,7 @@ def test_srcdir_errors_colour_only_semantic_label():
 
     assert coloured_result.exit_code == 1
     assert coloured_result.output == (
-        "\x1b[31mError:\x1b[0m Preserve the reported work.\n"
+        "\x1b[31m\x1b[1mError:\x1b[0m Preserve the reported work.\n"
     )
     assert plain_result.exit_code == 1
     assert plain_result.output == "Error: Preserve the reported work.\n"
@@ -178,7 +178,7 @@ def test_srcdir_create_is_flat_clean_and_master_based(tmp_path, monkeypatch):
     assert (srcdir_root / srcdir.SRCDIR_ROOT_MARKER).is_file()
     assert result.output.startswith("==> Creating srcdir auth-alignment\n")
     assert "==> Preparing 2 repositories" in result.output
-    assert "✓ Created srcdir auth-alignment" in result.output
+    assert "\nCreated srcdir auth-alignment\n" in result.output
     assert re.search(r"Location\s+" + re.escape(str(destination)), result.output)
     assert (
         "==> Next steps:\n"
@@ -1016,7 +1016,7 @@ def test_srcdir_audit_is_bounded_and_reports_in_repository_order(
 
     assert peak == 8
     assert findings == [f"finding {name}" for name in repositories]
-    assert capsys.readouterr().out.splitlines() == [
+    assert capsys.readouterr().err.splitlines() == [
         f"Warning: warning {name}" for name in repositories
     ]
     assert reporting_threads == [threading.get_ident()] * len(repositories)
@@ -1146,9 +1146,9 @@ def test_srcdir_delete_moves_safe_source_directory_to_trash(tmp_path, monkeypatc
     assert len(trashed) == 1
     assert (trashed[0] / srcdir.SRCDIR_MARKER).is_file()
     assert "==> Auditing srcdir auth-alignment" in result.output
-    assert "✓ Teardown audit found no unretained work" in result.output
+    assert "\nTeardown audit found no unretained work\n" in result.output
     assert "==> Moving srcdir auth-alignment to Trash" in result.output
-    assert "✓ Moved srcdir auth-alignment to Trash" in result.output
+    assert "\nMoved srcdir auth-alignment to Trash\n" in result.output
     assert str(trashed[0]) in result.output
 
 
@@ -1936,7 +1936,7 @@ def test_srcdir_rename_preserves_repository_state(tmp_path, monkeypatch):
     assert marker["tmux_session"] == "gitlab-groups"
     assert marker["initial_heads"] == old_marker["initial_heads"]
     assert "==> Renaming srcdir eos-egress to gitlab-groups" in result.output
-    assert "✓ Renamed srcdir eos-egress to gitlab-groups" in result.output
+    assert "\nRenamed srcdir eos-egress to gitlab-groups\n" in result.output
     assert ("==> Next steps:\n$ reana-dev srcdir-workon gitlab-groups") in result.output
 
 

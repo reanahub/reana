@@ -261,7 +261,7 @@ def select_components(components, exclude_components=None):
             component_standard_name = find_standard_component_name(component)
             output.add(component_standard_name)
         else:
-            display_message("Ignoring unknown component {0}.".format(component))
+            display_warning("Ignoring unknown component {0}.".format(component))
 
     if exclude_components:
         output = exclude_components_from_selection(output, exclude_components)
@@ -285,22 +285,34 @@ def exclude_components_from_selection(selection, exclude_components):
     standard_named_exclude_components = [
         find_standard_component_name(c) for c in exclude_components
     ]
-    non_existing_exclude_components = set(standard_named_exclude_components).difference(
-        selection
-    )
+    non_existing_exclude_components = [
+        c for c in standard_named_exclude_components if c not in selection
+    ]
     if non_existing_exclude_components:
-        display_message(
-            "Unknown component(s) to exclude: {}".format(
-                non_existing_exclude_components
+        display_error(
+            "Unknown components to exclude: {}.".format(
+                ", ".join(non_existing_exclude_components)
             )
         )
         sys.exit(1)
 
-    click.secho(
-        "Excluding component(s) {}".format(standard_named_exclude_components),
-        fg="yellow",
+    display_heading(
+        "Excluding {}.".format(join_in_prose(standard_named_exclude_components))
     )
     return selection.difference(standard_named_exclude_components)
+
+
+def join_in_prose(items):
+    """Join items into an English list, such as ``a, b and c``.
+
+    :param items: Items to join.
+    :type items: list
+    :rtype: str
+    """
+    items = list(items)
+    if len(items) < 2:
+        return "".join(items)
+    return "{} and {}".format(", ".join(items[:-1]), items[-1])
 
 
 def is_component_dockerised(component):
@@ -339,6 +351,111 @@ def is_component_runnable_example(component):
     return False
 
 
+_timestamps = False
+
+
+def set_timestamps(enabled: bool) -> None:
+    """Show or hide timestamps in the headings of this process."""
+    global _timestamps
+    _timestamps = enabled
+
+
+def timestamps_enabled() -> bool:
+    """Tell whether headings show timestamps."""
+    return _timestamps
+
+
+def resolve_timestamps(option: Optional[bool]) -> bool:
+    """Decide whether to show timestamps: the option, else whether in CI.
+
+    :param option: ``--timestamps`` (True), ``--no-timestamps`` (False) or
+        neither (None).
+    """
+    if option is not None:
+        return option
+    return os.environ.get("CI", "").strip().lower() not in ("", "0", "false")
+
+
+def reana_dev_command(args: str) -> str:
+    """Return a nested ``reana-dev`` command that keeps the timestamp choice.
+
+    :param args: the subcommand and its arguments, e.g. ``"docker-build"``.
+    """
+    # A nested reana-dev inherits `CI` and so makes the same choice by itself,
+    # unless `--timestamps` or `--no-timestamps` overrode it.
+    if _timestamps == resolve_timestamps(None):
+        return f"reana-dev {args}"
+    flag = "--timestamps" if _timestamps else "--no-timestamps"
+    return f"reana-dev {flag} {args}"
+
+
+def _colour() -> Optional[bool]:
+    """Return Click's colour choice: never with ``NO_COLOR``, else per stream."""
+    return False if os.environ.get("NO_COLOR") else None
+
+
+def _heading(msg: str, component: str, arrow_colour: str) -> None:
+    """Print ``==> [time] [component] msg`` on standard output.
+
+    The brackets scope the heading: when and where it happens. The
+    component takes the colour of the arrow. Only the first line of ``msg``
+    is the heading; any further lines are printed below it in regular type.
+    """
+    title, newline, body = str(msg).partition("\n")
+    parts = [click.style("==> ", fg=arrow_colour, bold=True)]
+    if _timestamps:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        parts.append(click.style(f"[{now:%Y-%m-%dT%H:%M:%SZ}] ", bold=True))
+    if component:
+        parts.append(click.style(f"[{component}] ", fg=arrow_colour, bold=True))
+    parts.append(click.style(title, bold=True))
+    click.echo("".join(parts) + newline + body, color=_colour())
+
+
+def display_command(cmd: str, component: str = "") -> None:
+    """Announce a command about to run, a top-level step, in green.
+
+    Headings say what is happening; what comes out follows in regular type.
+    Green marks top-level steps, blue the notes in between. The green also
+    tells reana-dev's own lines apart from the blue ``=>`` lines of Docker
+    builds.
+    """
+    _heading(cmd, component, "green")
+
+
+def display_heading(msg: str, component: str = "") -> None:
+    """Print a note or progress between top-level steps, in blue."""
+    _heading(msg, component, "blue")
+
+
+def display_success(msg: str) -> None:
+    """Report a successful outcome as a regular line on standard output."""
+    click.echo(msg)
+
+
+def _problem(label: str, colour: str, msg: str) -> None:
+    """Print ``Label: msg`` on standard error.
+
+    Unlike headings, warnings and errors are plain prose without a scope;
+    they name the component in the sentence where it matters.
+    """
+    click.echo(
+        click.style(f"{label}:", fg=colour, bold=True) + f" {msg}",
+        err=True,
+        color=_colour(),
+    )
+
+
+def display_warning(msg: str) -> None:
+    """Print a warning on standard error."""
+    _problem("Warning", "yellow", msg)
+
+
+def display_error(msg: str) -> None:
+    """Print an error on standard error."""
+    _problem("Error", "red", msg)
+
+
 def run_command(
     cmd: Union[str, Sequence[str]],
     component: str = "",
@@ -347,6 +464,7 @@ def run_command(
     directory: str = None,
     dry_run: bool = False,
     exit_on_error: bool = True,
+    display_cmd: Optional[str] = None,
 ) -> Optional[str]:
     """Run given command in the given component source directory.
 
@@ -359,6 +477,8 @@ def run_command(
     :param return_output: shall the output of the command be returned?
     :param directory: directory where to run the command
     :param dry_run: should we only show the command without executing it?
+    :param display_cmd: text to show instead of the command, e.g. without
+        passwords, in the heading and in the error message
     :type cmd: str or list
     :type component: str
     :type display: bool
@@ -367,12 +487,10 @@ def run_command(
     :type dry_run: bool
     """
     use_shell = isinstance(cmd, str)
-    display_cmd = cmd if use_shell else shlex.join(cmd)
-    now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
+    if display_cmd is None:
+        display_cmd = cmd if use_shell else shlex.join(cmd)
     if display:
-        click.secho("[{0}] ".format(now), bold=True, nl=False, fg="green")
-        click.secho("{0}: ".format(component), bold=True, nl=False, fg="yellow")
-        click.secho("{0}".format(display_cmd), bold=True)
+        display_command(display_cmd, component)
     if dry_run:
         return
     if component and directory:
@@ -386,10 +504,14 @@ def run_command(
         else:
             subprocess.check_call(cmd, shell=use_shell)
     except subprocess.CalledProcessError as err:
-        if display:
-            click.secho("[{0}] ".format(now), bold=True, nl=False, fg="green")
-            click.secho("{0}: ".format(component), bold=True, nl=False, fg="yellow")
-            click.secho("{0}".format(err), bold=True, fg="red")
+        # Say why reana-dev stops, even after a command it did not announce;
+        # callers that handle the failure themselves decide what to show.
+        if display or exit_on_error:
+            # Without a heading above, name the component in the sentence.
+            where = f" in {component}" if component and not display else ""
+            display_error(
+                f"Command `{display_cmd}`{where} exited with status {err.returncode}."
+            )
         if exit_on_error:
             sys.exit(err.returncode)
         else:
@@ -407,7 +529,7 @@ def run_command_prefix_output(cmd, component):
     """
     output = run_command(cmd, component, return_output=True)
     for line in output.splitlines():
-        click.echo(click.style(f"[{component}] ", bold=True) + line)
+        click.echo(click.style(f"[{component}] ", bold=True) + line, color=_colour())
 
 
 @dataclass
@@ -441,7 +563,12 @@ def execute_parallel(
             fn(*args)
         return
 
-    with futures.ProcessPoolExecutor(max_workers=processes) as executor:
+    # Workers may start fresh, as on macOS, so pass the timestamp choice.
+    with futures.ProcessPoolExecutor(
+        max_workers=processes,
+        initializer=set_timestamps,
+        initargs=(timestamps_enabled(),),
+    ) as executor:
         pending = list(reversed(fn_calls))  # Tasks waiting to be submitted
         submitted = []  # Tasks already submitted
         done = []  # Tasks finished (or failed)
@@ -487,10 +614,7 @@ def display_message(msg, component=""):
     :type msg: str
     :type component: str
     """
-    now = datetime.datetime.now().strftime("%Y-%m-%dT%H:%M:%S")
-    click.secho("[{0}] ".format(now), bold=True, nl=False, fg="green")
-    click.secho("{0}: ".format(component), bold=True, nl=False, fg="yellow")
-    click.secho("{0}".format(msg), bold=True)
+    display_heading(msg, component)
 
 
 def fetch_latest_pypi_version(package):
@@ -537,12 +661,10 @@ def replace_string(
             return_output=True,
         )
         if not line:
-            click.secho(
-                f"[ERROR] Could not find `{line_selector_regex}` in {component}'s"
-                f" `{file_}`. Please check `{file_}`.",
-                err=True,
-                fg="red",
-            ),
+            display_error(
+                f"Could not find `{line_selector_regex}` in {component}'s"
+                f" `{file_}`. Please check `{file_}`."
+            )
             sys.exit(1)
 
     # When multiple lines match, build a sed expression addressing each line
@@ -588,23 +710,19 @@ def update_module_in_cluster_components(
         and not use_latest_known_tag
         and not is_last_commit_tagged(module)
     ):
-        click.secho(
-            f"[ERROR] Last commit of {module} does not point to a tag."
+        display_error(
+            f"Last commit of {module} does not point to a tag."
             " Use `--use-latest-known-tag` if you want to proceed using the latest"
-            " known tag.",
-            err=True,
-            fg="red",
-        ),
+            " known tag."
+        )
         sys.exit(1)
 
     for component in components_to_update:
         if force_feature_branch and not is_feature_branch(component):
-            click.secho(
-                f"[ERROR] Component {component} current branch is master."
-                " Must be a feature branch.",
-                err=True,
-                fg="red",
-            ),
+            display_error(
+                f"Component {component} current branch is master."
+                " Must be a feature branch."
+            )
             sys.exit(1)
 
         new_version_obj = Version(new_version)
@@ -629,20 +747,14 @@ def update_module_in_cluster_components(
             )
 
     if components_to_update:
-        click.secho(
-            "✅ {module} updated to: {last_version}".format(
-                module=module, last_version=new_version
-            ),
-            bold=True,
-            fg="green",
-        )
+        display_success(f"{module} updated to: {new_version}")
 
 
 def upgrade_requirements(component: str) -> bool:
     """Update the Python requirements file using pip-compile."""
     requirements_path = os.path.join(get_srcdir(component), PYTHON_REQUIREMENTS_FILE)
     if not os.path.exists(requirements_path):
-        display_message(f"File {PYTHON_REQUIREMENTS_FILE} not found.", component)
+        display_warning(f"File {PYTHON_REQUIREMENTS_FILE} not found in {component}.")
         return False
 
     pip_compile_cmd = None
@@ -655,9 +767,9 @@ def upgrade_requirements(component: str) -> bool:
                 break
 
     if not pip_compile_cmd:
-        display_message(
-            f"File {PYTHON_REQUIREMENTS_FILE} does not contain a valid pip-compile command.",
-            component,
+        display_warning(
+            f"File {PYTHON_REQUIREMENTS_FILE} in {component} does not contain "
+            "a valid pip-compile command."
         )
         return False
 
@@ -836,8 +948,9 @@ def bump_semver2_version(current_version: str, part=None) -> str:
     :rtype: string
     """
     if not semver.Version.is_valid(current_version):
-        click.echo(
-            f"Current version {current_version} is not a valid semver2 version. Please amend it"
+        display_error(
+            f"Current version {current_version} is not a valid semver2 version. "
+            "Please amend it."
         )
 
     parsed_current_version = semver.Version.parse(current_version)
@@ -914,8 +1027,8 @@ def bump_pep440_version(
 
     version = parse_pep440_version(current_version)
     if not version:
-        click.echo(
-            f"Current {current_version} is not a valid PEP440 version. Please amend it"
+        display_error(
+            f"Current {current_version} is not a valid PEP440 version. Please amend it."
         )
         sys.exit(1)
 
@@ -979,9 +1092,8 @@ def translate_pep440_to_semver2(pep440_version: str) -> str:
     if semver.Version.is_valid(semver2_version_string):
         return semver2_version_string
     else:
-        click.secho(
-            f"Something went wrong while translating {pep440_version} to semver2.",
-            fg="red",
+        display_error(
+            f"Something went wrong while translating {pep440_version} to semver2."
         )
         sys.exit(1)
 
@@ -1115,10 +1227,9 @@ def get_docker_tag(component):
     elif semver.Version.is_valid(tag):
         return tag
     else:
-        display_message(
-            f"The component's latest tag ({tag}) is not a "
-            "valid version (nor PEP440 nor semver2 compliant).",
-            component,
+        display_error(
+            f"The latest tag of {component} ({tag}) is not a "
+            "valid version (nor PEP440 nor semver2 compliant)."
         )
         sys.exit(1)
 
@@ -1145,17 +1256,11 @@ def validate_directory(ctx, param, target_directory):
     target_directory = os.path.realpath(target_directory)
 
     if not os.path.isdir(target_directory):
-        message = "[ERROR] Directory {0} does not exist. Exiting.".format(
-            target_directory
-        )
-        click.echo(click.style(message, fg="red"), err=True)
+        display_error(f"Directory {target_directory} does not exist.")
         ctx.exit(1)
 
     if len(os.listdir(target_directory)) != 0:
-        message = "[ERROR] Directory {0} is not empty. Cloning aborted.".format(
-            target_directory
-        )
-        click.echo(click.style(message, fg="red"), err=True)
+        display_error(f"Directory {target_directory} is not empty. Cloning aborted.")
         ctx.exit(1)
     return target_directory
 
@@ -1208,13 +1313,14 @@ def get_commit_pr_suffix(component):
         pr_number = get_next_available_issue_pr_number(component)
         pr_number_suffix = f" (#{pr_number})"
     except Exception as e:
-        display_message(f"Could not find next available PR number: {e}", component)
+        display_warning(f"Could not find next available PR number for {component}: {e}")
     return pr_number_suffix
 
 
 def print_colima_start_help():
-    """Print information how to start Colima with K3s."""
-    print("""
+    """Print information how to start Colima with K3s on standard error."""
+    click.echo(
+        """
 Please start a Colima VM with Kubernetes option and with appropriate
 architecture, disk, memory, etc options for your laptop.
 
@@ -1233,7 +1339,9 @@ $ colima start \\
     --vm-type vz \\
     --vz-rosetta
 
-This script does not do this automatically. Exiting.""")
+reana-dev does not start Colima by itself.""",
+        err=True,
+    )
 
 
 def ensure_multiarch_builder() -> str:
@@ -1262,10 +1370,9 @@ def ensure_multiarch_builder() -> str:
             exit_on_error=False,
         )
     except subprocess.CalledProcessError:
-        click.secho(
+        display_heading(
             f"Creating docker-container buildx builder '{builder_name}' "
-            "for multi-platform builds...",
-            fg="yellow",
+            "for multi-platform builds..."
         )
         run_command(
             f"docker buildx create --name {builder_name} "
@@ -1275,20 +1382,18 @@ def ensure_multiarch_builder() -> str:
 
     match = re.search(r"^Driver:\s*(\S+)", output, re.MULTILINE)
     if not match:
-        click.secho(
+        display_error(
             f"Could not determine driver of buildx builder '{builder_name}'. "
-            f"Inspect manually with 'docker buildx inspect {builder_name}'.",
-            fg="red",
+            f"Inspect manually with 'docker buildx inspect {builder_name}'."
         )
         sys.exit(1)
     current_driver = match.group(1)
     if current_driver != required_driver:
-        click.secho(
+        display_error(
             f"Buildx builder '{builder_name}' exists but uses driver "
             f"'{current_driver}' instead of required '{required_driver}'. "
             f"Remove it with 'docker buildx rm {builder_name}' and re-run "
-            "to let this helper recreate it.",
-            fg="red",
+            "to let this helper recreate it."
         )
         sys.exit(1)
     return builder_name
