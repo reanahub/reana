@@ -8,6 +8,7 @@
 
 """`reana-dev`'s command line client commands."""
 
+import importlib.metadata
 import os
 from pathlib import Path
 import shutil
@@ -17,7 +18,12 @@ import sysconfig
 import click
 
 from reana.config import CLIENT_FLAVOUR_EXECUTABLES, REPO_LIST_CLIENT
-from reana.reana_dev.utils import get_srcdir, run_command
+from reana.reana_dev.utils import (
+    display_error,
+    display_warning,
+    get_srcdir,
+    run_command,
+)
 
 
 @click.group()
@@ -28,10 +34,9 @@ def client_commands():
 def get_scripts_dir():
     """Return the scripts directory of the environment running ``reana-dev``."""
     if sys.prefix == sys.base_prefix:
-        click.secho(
-            "[ERROR] `reana-dev` is not running inside a virtual environment. "
-            "Please activate the `reana` virtual environment first.",
-            fg="red",
+        display_error(
+            "`reana-dev` is not running inside a virtual environment. "
+            "Please activate the `reana` virtual environment first."
         )
         sys.exit(1)
     return Path(sysconfig.get_path("scripts"))
@@ -47,10 +52,9 @@ def _ensure_client_components_checked_out():
     for component in REPO_LIST_CLIENT:
         srcdir = get_srcdir(component)
         if not os.path.isdir(srcdir):
-            click.secho(
-                f"[ERROR] Expected client component '{component}' is not "
-                f"checked out at {srcdir}.",
-                fg="red",
+            display_error(
+                f"Expected client component '{component}' is not "
+                f"checked out at {srcdir}."
             )
             sys.exit(1)
 
@@ -72,17 +76,32 @@ def _get_python_client_components():
     return components
 
 
+FORMER_CLIENT_PACKAGES = ["reana-db"]
+"""Python packages that former versions of ``client-install`` also installed."""
+
+
+def _get_installed_former_client_packages():
+    """Return the former client packages that are still installed."""
+    installed = []
+    for package in FORMER_CLIENT_PACKAGES:
+        try:
+            importlib.metadata.distribution(package)
+        except importlib.metadata.PackageNotFoundError:
+            continue
+        installed.append(package)
+    return installed
+
+
 def _install_go_clients(scripts_dir):
     """Install checked-out Go clients into the current scripts directory."""
     for component in REPO_LIST_CLIENT:
         if is_component_go_package(component):
             missing_tools = get_missing_go_build_tools()
             if missing_tools:
-                click.secho(
-                    "[WARNING] Skipping Go client installation because these "
+                display_warning(
+                    "Skipping Go client installation because these "
                     f"build tools were not found: {', '.join(missing_tools)}. "
-                    "Install them and rerun `reana-dev client-install`.",
-                    fg="yellow",
+                    "Install them and rerun `reana-dev client-install`."
                 )
                 return
             executable = scripts_dir / CLIENT_FLAVOUR_EXECUTABLES["go"]
@@ -122,15 +141,20 @@ def client_install():  # noqa: D301
 def client_uninstall():  # noqa: D301
     """Uninstall REANA command line clients and their dependencies.
 
-    Go client removal is skipped with a warning if make is unavailable.
+    Packages that former versions of ``client-install`` also installed, such as
+    reana-db, are uninstalled too, so that the remaining packages stay
+    consistent. Go client removal is skipped with a warning if make is
+    unavailable.
     """
     scripts_dir = get_scripts_dir()
     _ensure_client_components_checked_out()
 
-    python_components = _get_python_client_components()
-    if python_components:
+    python_packages = (
+        _get_python_client_components() + _get_installed_former_client_packages()
+    )
+    if python_packages:
         run_command(
-            [sys.executable, "-m", "pip", "uninstall", "-y", *python_components],
+            [sys.executable, "-m", "pip", "uninstall", "-y", *python_packages],
             "reana",
         )
     run_command([sys.executable, "-m", "pip", "check"], "reana")
@@ -138,11 +162,10 @@ def client_uninstall():  # noqa: D301
     for component in REPO_LIST_CLIENT:
         if is_component_go_package(component):
             if not shutil.which("make"):
-                click.secho(
-                    "[WARNING] Skipping Go client removal because `make` was "
+                display_warning(
+                    "Skipping Go client removal because `make` was "
                     "not found. Any installed Go client binary remains. "
-                    "Install make and rerun `reana-dev client-uninstall`.",
-                    fg="yellow",
+                    "Install make and rerun `reana-dev client-uninstall`."
                 )
                 return
             run_command(

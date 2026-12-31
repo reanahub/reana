@@ -9,31 +9,98 @@
 set -o errexit
 set -o nounset
 
+# Output helpers shared by all REANA shell scripts; keep them identical.
+# shellcheck disable=SC2329
+{
+    if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then STDOUT_COLOUR=true; else STDOUT_COLOUR=false; fi
+    if [ -t 2 ] && [ -z "${NO_COLOR:-}" ]; then STDERR_COLOUR=true; else STDERR_COLOUR=false; fi
+
+    print_arrow() {
+        if [ "$STDOUT_COLOUR" = true ]; then
+            printf '\033[%s;1m==>\033[0m \033[1m%s\033[0m\n' "$1" "$2"
+        else
+            printf '==> %s\n' "$2"
+        fi
+    }
+
+    print_label() {
+        if [ "$STDERR_COLOUR" = true ]; then
+            printf '\033[%s;1m%s:\033[0m %s\n' "$1" "$2" "$3" >&2
+        else
+            printf '%s: %s\n' "$2" "$3" >&2
+        fi
+    }
+
+    print_heading() { print_arrow 34 "$*"; }
+    print_command() { print_arrow 32 "$*"; }
+    print_success() { printf '%s\n' "$*"; }
+    print_warning() { print_label 33 Warning "$*"; }
+    print_error() { print_label 31 Error "$*"; }
+
+    format_command() {
+        local arg display="" quote="'" escaped="'\\''"
+        for arg in "$@"; do
+            case $arg in
+            "{}") ;;
+            "" | *[!A-Za-z0-9_./=:,+@%-]*)
+                arg="'${arg//$quote/$escaped}'"
+                ;;
+            esac
+            display="$display $arg"
+        done
+        printf '%s' "${display# }"
+    }
+
+    # Not for shell functions (set -e does not apply inside them) or captured
+    # output (announce such commands with print_command instead).
+    run_cmd() {
+        local display status=0
+        display=$(format_command "$@")
+        print_command "$display"
+        "$@" || status=$?
+        if [ "$status" -ne 0 ]; then
+            print_error "Command \`$display\` exited with status $status."
+        fi
+        return "$status"
+    }
+}
+
 docs_sphinx() {
-    sphinx-build -qnNW docs docs/_build/html
+    print_heading "Building Sphinx documentation"
+    run_cmd sphinx-build -qnNW docs docs/_build/html
 }
 
 format_black() {
-    black --check .
+    print_heading "Checking Python formatting"
+    run_cmd black --check .
 }
 
 format_prettier() {
-    prettier -c .
+    print_heading "Checking formatting of Markdown and other files"
+    run_cmd prettier -c .
 }
 
 format_shfmt() {
-    shfmt -d .
+    print_heading "Checking shell script formatting"
+    run_cmd shfmt -d .
 }
 
 lint_commitlint() {
+    print_heading "Linting commit messages"
     from=${2:-master}
     to=${3:-HEAD}
     pr=${4:-[0-9]+}
-    if command -v commitlint >/dev/null 2>&1; then
-        commitlint --from="$from" --to="$to"
+    if [ -n "${4:-}" ]; then
+        pr_missing="Headline does not end with '(#$4)'"
     else
-        npx commitlint --from="$from" --to="$to"
+        pr_missing="Headline does not end with a PR number"
     fi
+    if command -v commitlint >/dev/null 2>&1; then
+        run_cmd commitlint --from="$from" --to="$to"
+    else
+        run_cmd npx commitlint --from="$from" --to="$to"
+    fi
+    print_heading "Checking PR numbers and merge commits in $from..$to"
     found=0
     while IFS= read -r line; do
         commit_hash=$(echo "$line" | cut -d ' ' -f 1)
@@ -45,7 +112,7 @@ lint_commitlint() {
         fi
         # (ii) check presence of PR number
         if ! echo "$commit_title" | grep -qE "\(#$pr\)$"; then
-            echo "✖   Headline does not end by '(#$pr)' PR number: $commit_title"
+            print_error "$pr_missing: $commit_title"
             found=1
         fi
         # (iii) check absence of merge commits in feature branches
@@ -53,7 +120,7 @@ lint_commitlint() {
             if echo "$commit_title" | grep -qE "^chore\(.*\): merge "; then
                 break # skip checking maint-to-master merge commits
             else
-                echo "✖   Merge commits are not allowed in feature branches: $commit_title"
+                print_error "Merge commits are not allowed in feature branches: $commit_title"
                 found=1
             fi
         fi
@@ -64,39 +131,48 @@ lint_commitlint() {
 }
 
 lint_flake8() {
-    flake8 .
+    print_heading "Linting Python code"
+    run_cmd flake8 .
 }
 
 lint_helm() {
-    helm lint helm/reana
+    print_heading "Linting Helm charts"
+    run_cmd helm lint helm/reana
 }
 
 lint_jsonlint() {
-    find . -name "*.json" -exec jsonlint -q {} \+
+    print_heading "Linting JSON files"
+    run_cmd find . -name "*.json" -exec jsonlint -q {} \+
 }
 
 lint_manifest() {
-    check-manifest
+    print_heading "Checking Python manifest"
+    run_cmd check-manifest
 }
 
 lint_markdownlint() {
-    markdownlint-cli2 "**/*.md"
+    print_heading "Linting Markdown files"
+    run_cmd markdownlint-cli2 "**/*.md"
 }
 
 lint_pydocstyle() {
-    pydocstyle reana
+    print_heading "Linting Python docstrings"
+    run_cmd pydocstyle reana
 }
 
 lint_shellcheck() {
-    find . -name "*.sh" -exec shellcheck {} \+
+    print_heading "Linting shell scripts"
+    run_cmd find . -name "*.sh" -exec shellcheck {} \+
 }
 
 lint_yamllint() {
-    yamllint .
+    print_heading "Linting YAML files"
+    run_cmd yamllint .
 }
 
 python_tests() {
-    pytest
+    print_heading "Running Python tests"
+    run_cmd pytest
 }
 
 all() {
@@ -114,10 +190,12 @@ all() {
     lint_shellcheck
     lint_yamllint
     python_tests
+    print_success "All checks passed."
 }
 
 help() {
     echo "Usage: $0 [options]"
+    echo "Run the given checks in order; use --all alone and --lint-commitlint last."
     echo "Options:"
     echo "  --all                Perform all checks [default]"
     echo "  --docs-sphinx        Check Sphinx docs build"
@@ -137,28 +215,45 @@ help() {
     echo "  --python-tests       Check Python test suite"
 }
 
-if [ $# -eq 0 ]; then
+if [ $# -eq 0 ] || [ "$*" = --all ]; then
     all
     exit 0
 fi
 
-arg="$1"
-case $arg in
---all) all ;;
---help) help ;;
---docs-sphinx) docs_sphinx ;;
---format-black) format_black ;;
---format-prettier) format_prettier ;;
---format-shfmt) format_shfmt ;;
---lint-commitlint) lint_commitlint "$@" ;;
---lint-flake8) lint_flake8 ;;
---lint-helm) lint_helm ;;
---lint-jsonlint) lint_jsonlint ;;
---lint-manifest) lint_manifest ;;
---lint-markdownlint) lint_markdownlint ;;
---lint-pydocstyle) lint_pydocstyle ;;
---lint-shellcheck) lint_shellcheck ;;
---lint-yamllint) lint_yamllint ;;
---python-tests) python_tests ;;
-*) echo "[ERROR] Invalid argument '$arg'. Exiting." && help && exit 1 ;;
-esac
+while [ $# -gt 0 ]; do
+    case $1 in
+    --help)
+        help
+        exit 0
+        ;;
+    --docs-sphinx) docs_sphinx ;;
+    --format-black) format_black ;;
+    --format-prettier) format_prettier ;;
+    --format-shfmt) format_shfmt ;;
+    --lint-commitlint)
+        # Takes the remaining arguments: FROM, TO and PR number.
+        if [ $# -gt 4 ] || [[ ${2-} == --* || ${3-} == --* || ${4-} == --* ]]; then
+            print_error "Use --lint-commitlint last, followed only by FROM, TO and PR."
+            exit 1
+        fi
+        lint_commitlint "$@"
+        break
+        ;;
+    --lint-flake8) lint_flake8 ;;
+    --lint-helm) lint_helm ;;
+    --lint-jsonlint) lint_jsonlint ;;
+    --lint-manifest) lint_manifest ;;
+    --lint-markdownlint) lint_markdownlint ;;
+    --lint-pydocstyle) lint_pydocstyle ;;
+    --lint-shellcheck) lint_shellcheck ;;
+    --lint-yamllint) lint_yamllint ;;
+    --python-tests) python_tests ;;
+    *)
+        print_error "Invalid argument '$1'."
+        help >&2
+        exit 1
+        ;;
+    esac
+    shift
+done
+print_success "All checks passed."

@@ -71,7 +71,6 @@ REPO_LIST_ALL = [
 REPO_LIST_CLIENT = [
     # shared utils
     "reana-commons",
-    "reana-db",
     # client
     "reana-client",
     "reana-client-go",

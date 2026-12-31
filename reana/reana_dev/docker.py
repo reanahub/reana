@@ -14,12 +14,13 @@ import click
 from reana.config import DOCKER_PREFETCH_IMAGES
 from reana.reana_dev import utils
 from reana.reana_dev.utils import (
+    display_error,
     display_message,
+    execute_parallel,
     get_docker_tag,
     is_component_dockerised,
     run_command,
     run_command_prefix_output,
-    execute_parallel,
     select_components,
 )
 
@@ -142,12 +143,11 @@ def docker_build(
     components = select_components(component, exclude_components)
 
     if len(platform) > 1:
-        click.secho(
-            "ERROR: The 'docker-build' command supports single-platform builds\n"
+        display_error(
+            "The 'docker-build' command supports single-platform builds\n"
             "only. If you would like to build and push a multi-platform image, please\n"
             "use the 'release-docker' command instead. For example:\n\n"
-            "$ reana-dev release-docker -c . --platform linux/amd64 --platform linux/arm64",
-            fg="red",
+            "$ reana-dev release-docker -c . --platform linux/amd64 --platform linux/arm64"
         )
         sys.exit(1)
 
@@ -319,12 +319,11 @@ def docker_push(user, tag, component, registry, image_name):  # noqa: D301
     :type registry: str
     :type image_name: str
     """
-    click.secho(
-        "ERROR: The 'docker-push' command is now deprecated. Please use the\n"
+    display_error(
+        "The 'docker-push' command is now deprecated. Please use the\n"
         "'release-docker' command instead that will build and push a multi-arch image\n"
         "with appropriate tag. For example:\n\n"
-        "$ reana-dev release-docker -c . --platform linux/amd64 --platform linux/arm64",
-        fg="red",
+        "$ reana-dev release-docker -c . --platform linux/amd64 --platform linux/arm64"
     )
     sys.exit(1)
 

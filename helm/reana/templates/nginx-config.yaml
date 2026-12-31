@@ -24,6 +24,7 @@ data:
         listen       80;
         root   /usr/share/nginx/html;
         server_name  localhost;
+        server_tokens off;
         index  index.html index.htm;
         {{- include "reana.ui_nginx_security_headers" $headers | trim | nindent 8 }}
 

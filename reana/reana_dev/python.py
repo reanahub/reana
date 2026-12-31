@@ -19,6 +19,7 @@ from reana.config import (
 )
 from reana.reana_dev.utils import (
     display_message,
+    display_warning,
     get_srcdir,
     run_command,
     select_components,
@@ -128,11 +129,9 @@ def python_unit_tests(
     components = select_components(component, exclude_components)
     for component in components:
         if component == "reana-job-controller" and platform.system() == "Darwin":
-            msg = (
-                f"Ignoring component {component} that cannot be tested"
-                " on a macOS platform yet."
+            display_warning(
+                f"Ignoring {component}, which cannot be tested on macOS yet."
             )
-            display_message(msg, component)
         elif is_component_python_package(component):
             cmd_activate_venv = f".  ~/.virtualenvs/_{component}/bin/activate"
             if does_component_need_db(component):

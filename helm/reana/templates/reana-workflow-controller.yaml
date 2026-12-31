@@ -19,6 +19,14 @@
 {{- fail (printf "components.reana_workflow_validator.environment.%s is reserved by the validation sandbox" $key) }}
 {{- end }}
 {{- end }}
+{{- /* The workflow controller sets the pool size of job controllers itself. */}}
+{{- $jobControllerEnv := omit (include "reana.databaseConnectionSettings" . | fromJson) "SQLALCHEMY_POOL_SIZE" }}
+{{- range $key, $value := .Values.components.reana_job_controller.environment }}
+{{- if not (kindIs "invalid" $value) }}
+{{- $_ := set $jobControllerEnv $key $value }}
+{{- end }}
+{{- end }}
+{{- $_ := set $jobControllerEnv "REANA_VETTED_CONTAINER_IMAGES" (.Values.vetted_container_images | toJson) }}
 {{- $sessionIngressAnnotations := deepCopy (.Values.ingress.annotations | default dict) }}
 {{- if or .Values.traefik.enabled .Values.traefik.external }}
   {{- $sessionHeadersMiddleware := printf "%s-%s-session-headers@kubernetescrd" (.Values.namespace_runtime | default .Release.Namespace) (include "reana.prefix" .) }}
@@ -278,10 +286,7 @@ spec:
             value: {{ .Values.components.reana_workflow_engine_yadage.environment | toJson | quote }}
           # Environment variables for job controller
           - name: REANA_JOB_CONTROLLER_ENV_VARS
-            value: {{ (merge
-              (dict "REANA_VETTED_CONTAINER_IMAGES" (.Values.vetted_container_images | toJson))
-              (default (dict) .Values.components.reana_job_controller.environment)
-              ) | toJson | quote }}
+            value: {{ $jobControllerEnv | toJson | quote }}
           - name: REANA_INTERACTIVE_SESSIONS_ENVIRONMENTS
             value: {{ .Values.interactive_sessions.environments | toJson | quote }}
           - name: TRAEFIK_ENABLED

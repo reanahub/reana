@@ -43,7 +43,8 @@ def test_explicit_target_mismatch_requires_login_and_confirmation(monkeypatch, b
     monkeypatch.setattr(run.subprocess, "run", execute)
     monkeypatch.setattr(run.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(run.sys, "stdout", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr(run, "display_message", Mock())
+    for helper in ("display_message", "display_success", "display_warning"):
+        monkeypatch.setattr(run, helper, Mock())
     run.ensure_client_login("client", "https://localhost:30443", bypass)
     assert calls[0] == calls[2] == ["client", "ping"]
     assert calls[1] == ["client", "login", "--server", "https://localhost:30443"] + (
