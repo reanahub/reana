@@ -1033,10 +1033,29 @@ def test_notes_warn_about_unlinked_identities_on_upgrade():
     before running `helm upgrade`.
     """
     notes = _helm_install_dry_run("-f", str(VALUES_DEV))
+    upgrade_section = notes.split("Fresh installs are unaffected")[0]
 
     assert "idp_issuer" in notes or "idp_subject" in notes
     assert "REANA_AUTH_EMAIL_LINKING_ENABLED" in notes
-    assert "create-admin-user" in notes
+    assert "link-user-identity" in upgrade_section
+    assert "create-admin-user" not in upgrade_section
+
+
+def test_notes_warn_that_create_database_is_only_for_new_installations():
+    """NOTES.txt must warn against running create-database.sh on upgrades.
+
+    Running create-database.sh against an existing database stamps all
+    Alembic migrations as applied without executing them.
+    """
+    notes = _helm_install_dry_run("-f", str(VALUES_DEV))
+    db_section = notes.split("1. Initialise the database", 1)[1].split(
+        "2. Create an administrator", 1
+    )[0]
+
+    assert "create-database.sh" in db_section
+    assert "new installations only" in db_section.lower()
+    assert "existing database" in db_section.lower()
+    assert "migrations" in db_section.lower()
 
 
 def test_notes_warn_that_maintenance_mode_blocks_the_migration_command():
