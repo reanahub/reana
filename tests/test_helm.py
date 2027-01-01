@@ -1067,6 +1067,41 @@ def test_scratch_volume_size_limit_rendering(tmp_path, values, expected_limit):
     )
 
 
+@pytest.mark.parametrize(
+    "traefik, expected",
+    (
+        ({}, ("true", "false")),
+        ({"enabled": False}, ("false", "false")),
+        ({"enabled": False, "external": True}, ("false", "true")),
+    ),
+)
+def test_workflow_controller_containers_share_traefik_settings(
+    tmp_path, traefik, expected
+):
+    """Dask dashboards are cleaned up with the settings they were created with."""
+    rendered = _render_helm_chart(
+        tmp_path, {"dask": {"enabled": True}, "traefik": traefik}
+    )
+
+    controller = next(
+        document
+        for document in _rendered_documents(rendered)
+        if document["kind"] == "Deployment"
+        and document["metadata"]["name"] == "reana-workflow-controller"
+    )
+    for name in ("rest-api", "job-status-consumer"):
+        container = next(
+            container
+            for container in controller["spec"]["template"]["spec"]["containers"]
+            if container["name"] == name
+        )
+        environment = {item["name"]: item.get("value") for item in container["env"]}
+        assert (
+            environment.get("TRAEFIK_ENABLED"),
+            environment.get("TRAEFIK_EXTERNAL"),
+        ) == expected, name
+
+
 def _server_env_values(rendered, name):
     """Return the value of env var ``name`` in every REANA-Server container."""
     values = []

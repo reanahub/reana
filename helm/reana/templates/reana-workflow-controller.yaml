@@ -450,6 +450,10 @@ spec:
         - name: GIT_SSL_NO_VERIFY
           value: "true"
         {{- end }}
+        - name: TRAEFIK_ENABLED
+          value: {{ .Values.traefik.enabled | quote | default "true" }}
+        - name: TRAEFIK_EXTERNAL
+          value: {{ .Values.traefik.external | default false | quote }}
         {{- if .Values.dask.enabled }}
         - name: DASK_AUTOSCALER_ENABLED
           value: {{ .Values.dask.autoscaler_enabled | quote | default "true" }}
