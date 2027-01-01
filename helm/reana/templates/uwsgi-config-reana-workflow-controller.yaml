@@ -9,6 +9,7 @@ data:
     [uwsgi]
     stats = /tmp/stats.socket
     http = 0.0.0.0:5000
+    socket = /tmp/uwsgi.socket
     module = reana_workflow_controller.app:app
     master = true
     processes = {{ .Values.components.reana_workflow_controller.uwsgi.processes }}

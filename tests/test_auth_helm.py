@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # This file is part of REANA.
-# Copyright (C) 2026 CERN.
+# Copyright (C) 2026, 2027 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -293,6 +293,30 @@ def test_job_controller_http_listener_is_pod_local():
     )
     assert "http = 127.0.0.1:5000" in config["data"]["uwsgi.ini"]
     assert "http = 0.0.0.0:5000" not in config["data"]["uwsgi.ini"]
+
+
+@pytest.mark.parametrize(
+    "config_name",
+    (
+        "uwsgi-config-reana-job-controller",
+        "uwsgi-config-reana-server",
+        "uwsgi-config-reana-workflow-controller",
+    ),
+)
+def test_uwsgi_socket_is_a_file_inside_the_container(config_name):
+    """uWSGI gets an explicit socket file, so it opens no extra TCP port."""
+    rendered = _helm_template("-f", str(VALUES_DEV))
+    config = _rendered_resource(rendered, "ConfigMap", config_name)
+    options = [
+        line.split("=", 1)
+        for line in config["data"]["uwsgi.ini"].splitlines()
+        if "=" in line and not line.lstrip().startswith("#")
+    ]
+    sockets = [value.strip() for key, value in options if key.strip() == "socket"]
+    assert sockets == ["/tmp/uwsgi.socket"]
+    assert all(
+        key.strip() not in ("uwsgi-socket", "shared-socket") for key, _ in options
+    )
 
 
 @pytest.mark.parametrize("hostport", (443, 30443))

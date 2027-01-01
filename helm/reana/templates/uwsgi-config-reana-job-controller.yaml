@@ -14,6 +14,7 @@ data:
     [uwsgi]
     stats = /tmp/stats.socket
     http = 127.0.0.1:5000
+    socket = /tmp/uwsgi.socket
     module = reana_job_controller.app:app
     master = true
     # The job controller keeps track of running jobs in memory, so its only
