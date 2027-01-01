@@ -57,6 +57,39 @@ hostPath:
 {{- end -}}
 
 {{/*
+Create the mounts of the additional workspaces of `workspaces.paths`, skipping
+the shared volume. Takes a dictionary with the chart context as `root` and the
+`readOnly` flag of the mounts.
+*/}}
+{{- define "reana.workspace_volume_mounts" -}}
+{{- range $workspace_paths := .root.Values.workspaces.paths }}
+{{- if ne (typeOf $workspace_paths) "string" }}
+{{- fail "The workspaces.paths should be a list of strings e.g node_host_path:pod_mount_path" }}
+{{- end }}
+{{- $workspace_path := split ":" $workspace_paths }}
+{{- if and (ne $workspace_path._0 $.root.Values.shared_storage.hostpath.root_path) (ne $workspace_path._1 $.root.Values.shared_storage.shared_volume_mount_path) }}
+- name: {{ $workspace_path._0 | quote | replace "/" "" }}
+  mountPath: {{ $workspace_path._1 }}
+  {{- if $.readOnly }}
+  readOnly: true
+  {{- end }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/* Create the host path volumes of the additional workspaces of `workspaces.paths`. */}}
+{{- define "reana.workspace_volumes" -}}
+{{- range $workspace_paths := .Values.workspaces.paths }}
+{{- $workspace_path := split ":" $workspace_paths }}
+{{- if and (ne $workspace_path._0 $.Values.shared_storage.hostpath.root_path) (ne $workspace_path._1 $.Values.shared_storage.shared_volume_mount_path) }}
+- name: {{ $workspace_path._0 | quote | replace "/" "" }}
+  hostPath:
+    path: {{ $workspace_path._0 }}
+{{- end }}
+{{- end }}
+{{- end -}}
+
+{{/*
 Create the specification of the infrastructure volume used by MQ and database.
 If the infrastructure volume is not defined, the default shared volume is used instead.
 */}}

@@ -206,6 +206,9 @@ spec:
               {{- end }}
               - mountPath: {{ .Values.shared_storage.shared_volume_mount_path }}
                 name: reana-shared-volume
+              {{- with include "reana.workspace_volume_mounts" (dict "root" $ "readOnly" true) | trim }}
+              {{- . | nindent 14 }}
+              {{- end }}
             imagePullPolicy: IfNotPresent
           restartPolicy: Never
           volumes:
@@ -221,6 +224,9 @@ spec:
           - name: reana-code
             hostPath:
               path: /code/reana-server
+          {{- with include "reana.workspace_volumes" $ | trim }}
+          {{- . | nindent 10 }}
+          {{- end }}
 {{- end }}
 ---
 apiVersion: batch/v1
@@ -302,6 +308,9 @@ spec:
               {{- end }}
               - mountPath: {{ .Values.shared_storage.shared_volume_mount_path }}
                 name: reana-shared-volume
+              {{- with include "reana.workspace_volume_mounts" (dict "root" $ "readOnly" false) | trim }}
+              {{- . | nindent 14 }}
+              {{- end }}
             imagePullPolicy: IfNotPresent
           restartPolicy: Never
           volumes:
@@ -317,6 +326,9 @@ spec:
           - name: reana-code
             hostPath:
               path: /code/reana-server
+          {{- with include "reana.workspace_volumes" $ | trim }}
+          {{- . | nindent 10 }}
+          {{- end }}
 ---
 {{- if not (contains "forever" (.Values.interactive_sessions.maximum_inactivity_period | quote)) }}
 apiVersion: batch/v1

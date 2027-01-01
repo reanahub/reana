@@ -134,15 +134,8 @@ spec:
           {{- end }}
           - mountPath: {{ .Values.shared_storage.shared_volume_mount_path }}
             name: reana-shared-volume
-          {{- range $workspace_paths := .Values.workspaces.paths }}
-          {{- if ne (typeOf $workspace_paths) "string" -}}
-          {{- fail "The workspaces.paths should be a list of strings e.g node_host_path:pod_mount_path" -}}
-          {{- end }}
-          {{- $workspace_path := split ":" $workspace_paths }}
-          {{- if and (ne $workspace_path._0 $.Values.shared_storage.hostpath.root_path) (ne $workspace_path._1 $.Values.shared_storage.shared_volume_mount_path) }}
-          - name: {{ $workspace_path._0 | quote | replace "/" "" }}
-            mountPath: {{ $workspace_path._1 }}
-          {{- end }}
+          {{- with include "reana.workspace_volume_mounts" (dict "root" $ "readOnly" false) | trim }}
+          {{- . | nindent 10 }}
           {{- end }}
           - name: uwsgi-config-reana-server
             mountPath: '/var/reana/uwsgi'
@@ -557,16 +550,11 @@ spec:
         configMap:
           defaultMode: 420
           name: reana-config
+      {{- with include "reana.workspace_volumes" $ | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- if .Values.node_label_infrastructure }}
       {{- $full_label := split "=" .Values.node_label_infrastructure }}
       nodeSelector:
         {{ $full_label._0 }}: {{ $full_label._1 }}
-      {{- end }}
-      {{- range $workspace_paths := .Values.workspaces.paths }}
-      {{- $workspace_path := split ":" $workspace_paths }}
-      {{- if and (ne $workspace_path._0 $.Values.shared_storage.hostpath.root_path) (ne $workspace_path._1 $.Values.shared_storage.shared_volume_mount_path) }}
-      - name: {{ $workspace_path._0 | quote | replace "/" "" }}
-        hostPath:
-          path: {{ $workspace_path._0 }}
-      {{- end }}
       {{- end }}

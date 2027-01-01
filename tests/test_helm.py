@@ -1102,6 +1102,63 @@ def test_workflow_controller_containers_share_traefik_settings(
         ) == expected, name
 
 
+@pytest.mark.parametrize(
+    "kind, workload, container, read_only",
+    (
+        ("Deployment", "reana-server", "rest-api", False),
+        ("Deployment", "reana-workflow-controller", "rest-api", False),
+        ("Deployment", "reana-workflow-controller", "job-status-consumer", True),
+        ("CronJob", "reana-resource-quota-update", None, True),
+        ("CronJob", "reana-retention-rules-apply", None, False),
+    ),
+)
+@pytest.mark.parametrize(
+    "node_labels",
+    (
+        {},
+        {"node_label_infrastructure": "reana.io/system=infrastructure"},
+        {"node_label_infrastructurewc": "reana.io/system=infrastructurewc"},
+    ),
+)
+def test_additional_workspaces_reach_containers_that_read_them(
+    tmp_path, kind, workload, container, read_only, node_labels
+):
+    """Disk accounting and retention rules see every workspace."""
+    rendered = _render_helm_chart(
+        tmp_path,
+        {
+            "workspaces": {"paths": ["/var/reana:/var/reana", "/mnt/data:/analysis"]},
+            **node_labels,
+        },
+    )
+
+    document = next(
+        document
+        for document in _rendered_documents(rendered)
+        if document["kind"] == kind and document["metadata"]["name"] == workload
+    )
+    if kind == "CronJob":
+        document = document["spec"]["jobTemplate"]
+    pod = document["spec"]["template"]["spec"]
+    containers = pod["containers"]
+    if container:
+        containers = [item for item in containers if item["name"] == container]
+    assert len(containers) == 1
+    workspace_mounts = [
+        mount
+        for mount in containers[0]["volumeMounts"]
+        if mount["mountPath"] in ("/var/reana", "/analysis")
+    ]
+    expected_mount = {"name": "mntdata", "mountPath": "/analysis"}
+    if read_only:
+        expected_mount["readOnly"] = True
+    assert workspace_mounts == [
+        {"name": "reana-shared-volume", "mountPath": "/var/reana"},
+        expected_mount,
+    ]
+    assert {"name": "mntdata", "hostPath": {"path": "/mnt/data"}} in pod["volumes"]
+
+
 def _server_env_values(rendered, name):
     """Return the value of env var ``name`` in every REANA-Server container."""
     values = []
