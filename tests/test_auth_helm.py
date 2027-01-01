@@ -862,6 +862,31 @@ def test_runtime_worker_role_excludes_secret_delete_and_privileged_verbs():
         assert not forbidden_resources & set(rule["resources"])
 
 
+def test_runtime_worker_role_grants_only_job_controller_calls():
+    """The runtime-worker role allows exactly the job controller's API calls.
+
+    Watching and listing job pods, reading their logs, reading the user's
+    secrets store, and creating and deleting Jobs.
+    """
+    rendered = _helm_template("-f", str(VALUES_DEV))
+    role = _rendered_resource(rendered, "Role", "reana-runtime-worker")
+    permissions = {
+        (group, resource, verb)
+        for rule in role["rules"]
+        for group in rule["apiGroups"]
+        for resource in rule["resources"]
+        for verb in rule["verbs"]
+    }
+    assert permissions == {
+        ("", "pods", "list"),
+        ("", "pods", "watch"),
+        ("", "pods/log", "get"),
+        ("", "secrets", "get"),
+        ("batch", "jobs", "create"),
+        ("batch", "jobs", "delete"),
+    }
+
+
 def test_runtime_worker_role_is_namespaced_to_namespace_runtime():
     """The runtime-worker Role/RoleBinding must live in the runtime namespace.
 
