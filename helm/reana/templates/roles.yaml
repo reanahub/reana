@@ -1,67 +1,127 @@
+{{- $runtimeNamespace := .Values.namespace_runtime | default .Release.Namespace }}
 ---
+# Cluster-wide reads for reana-server: node capacities and memory usage for
+# the status report and the memory-aware scheduling policies. Everything
+# else the infrastructure ServiceAccount needs is namespaced below.
 kind: ClusterRole
 apiVersion: rbac.authorization.k8s.io/v1
 metadata:
-  name: {{ include "reana.prefix" . }}-deployment-manager
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "reana.prefix" . }}-node-reader
 rules:
-- apiGroups: [""] # "" indicates the core API group
-  resources: ["nodes", "nodes/status", "pods", "pods/log", "persistentvolumeclaims", "configmaps"]
-  verbs: ["get", "list", "create", "update", "watch"]
-- apiGroups: [""] # "" indicates the core API group
-  # Interactive-session Secrets (the per-session notebook token) are created
-  # and, on a failed/aborted session launch, cleaned up by
-  # delete_k8s_objects_if_exist -> delete_namespaced_secret. A separate rule
-  # (rather than adding "delete" to the broader resource list above) keeps
-  # that verb scoped to secrets, not also nodes/pods/configmaps/pvcs.
-  resources: ["secrets"]
-  verbs: ["get", "list", "create", "update", "watch", "delete"]
-- apiGroups: ["storage.k8s.io"]
-  resources: ["storageclasses"]
-  verbs: ["*"]
-- apiGroups: ["batch"]
-  resources: ["jobs"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-# Interactive web notebooks permissions
-- apiGroups: ["", "apps", "networking.k8s.io"]
-  resources: ["deployments", "services", "ingresses"]
-  verbs: ["get", "create", "delete"]
-# NetworkPolicy for the sandboxed workflow specification validator. The
-# controller creates the deny-egress policy and, on conflict, reads its
-# resourceVersion before replacing it.
-- apiGroups: ["networking.k8s.io"]
-  resources: ["networkpolicies"]
-  verbs: ["create", "get", "update"]
-# Metrics (`kubectl top node/pod`)
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["list"]
 - apiGroups: ["metrics.k8s.io"]
-  resources: ["pods", "nodes"]
-  verbs: ["get", "list", "watch"]
-# Custom dask kubernetes resources
-{{- if .Values.dask.enabled }}
-- apiGroups: ["kubernetes.dask.org"]
-  resources: ["daskclusters", "daskautoscalers"]
-  verbs: ["create", "get", "list", "watch", "update", "patch", "delete"]
-{{- end }}
-# Traefik Middleware permissions
-{{- if and .Values.dask.enabled (or .Values.traefik.enabled .Values.traefik.external) }}
-- apiGroups: ["traefik.io"]
-  resources: ["middlewares"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-{{- end }}
+  resources: ["nodes"]
+  verbs: ["list"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "reana.prefix" . }}-manage-deployments
-  namespace: {{ .Release.Namespace }}
+  name: {{ include "reana.prefix" . }}-read-nodes
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
+  name: {{ include "reana.prefix" . }}-node-reader
+subjects:
+- kind: ServiceAccount
+  name: {{ include "reana.prefixed_infrastructure_svaccount_name" . }}
+  namespace: {{ .Release.Namespace }}
+---
+# Workloads that reana-server and reana-workflow-controller manage in the
+# runtime namespace: batch and validator Jobs, interactive sessions, user
+# secret stores, the CVMFS volume claim, network policies and Dask clusters.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{ include "reana.prefix" . }}-deployment-manager
+  namespace: {{ $runtimeNamespace }}
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["list"]
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
+- apiGroups: [""]
+  resources: ["secrets"]
+  verbs: ["create", "get", "update", "delete"]
+- apiGroups: [""]
+  resources: ["persistentvolumeclaims"]
+  verbs: ["create"]
+- apiGroups: ["batch"]
+  resources: ["jobs"]
+  verbs: ["create", "get", "list", "delete"]
+- apiGroups: [""]
+  resources: ["services"]
+  verbs: ["create", "delete"]
+- apiGroups: ["apps"]
+  resources: ["deployments"]
+  verbs: ["create", "delete"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses"]
+  verbs: ["create", "delete"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["create", "get", "update"]
+{{- if .Values.dask.enabled }}
+- apiGroups: ["networking.k8s.io"]
+  resources: ["networkpolicies"]
+  verbs: ["delete"]
+- apiGroups: ["kubernetes.dask.org"]
+  resources: ["daskclusters"]
+  verbs: ["create", "get", "delete"]
+- apiGroups: ["kubernetes.dask.org"]
+  resources: ["daskautoscalers"]
+  verbs: ["create", "delete"]
+{{- if or .Values.traefik.enabled .Values.traefik.external }}
+- apiGroups: ["traefik.io"]
+  resources: ["middlewares"]
+  verbs: ["create", "delete"]
+{{- end }}
+{{- end }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "reana.prefix" . }}-manage-deployments
+  namespace: {{ $runtimeNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
   name: {{ include "reana.prefix" . }}-deployment-manager
 subjects:
 - kind: ServiceAccount
   name: {{ include "reana.prefixed_infrastructure_svaccount_name" . }}
   namespace: {{ .Release.Namespace }}
+{{- if ne $runtimeNamespace .Release.Namespace }}
+---
+# With a separate runtime namespace, the status report of reana-server also
+# lists the pods of the release namespace.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{ include "reana.prefix" . }}-pod-reader
+  namespace: {{ .Release.Namespace }}
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "reana.prefix" . }}-read-pods
+  namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "reana.prefix" . }}-pod-reader
+subjects:
+- kind: ServiceAccount
+  name: {{ include "reana.prefixed_infrastructure_svaccount_name" . }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
 ---
 # Minimal RBAC for the runtime ServiceAccount. Its projected credential is
 # mounted only into the trusted job-controller sidecar; the workflow-engine

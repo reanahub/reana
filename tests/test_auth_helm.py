@@ -788,7 +788,7 @@ def test_deployment_manager_role_can_delete_secrets():
     holding a live credential -- is orphaned instead of removed.
     """
     rendered = _helm_template("-f", str(VALUES_DEV))
-    role = _rendered_resource(rendered, "ClusterRole", "reana-deployment-manager")
+    role = _rendered_resource(rendered, "Role", "reana-deployment-manager")
     secrets_rules = [
         rule
         for rule in role["rules"]
@@ -819,9 +819,7 @@ def test_runtime_service_account_is_not_bound_to_deployment_manager():
     itself runs as.
     """
     rendered = _helm_template("-f", str(VALUES_DEV))
-    binding = _rendered_resource(
-        rendered, "ClusterRoleBinding", "reana-manage-deployments"
-    )
+    binding = _rendered_resource(rendered, "RoleBinding", "reana-manage-deployments")
     runtime_subjects = [
         subject for subject in binding["subjects"] if subject["name"] == "reana-runtime"
     ]
@@ -862,6 +860,153 @@ def test_runtime_worker_role_excludes_secret_delete_and_privileged_verbs():
         assert not forbidden_resources & set(rule["resources"])
 
 
+def _rbac_permissions(role):
+    """Return the (group, resource, verb) triples that a role grants."""
+    return {
+        (group, resource, verb)
+        for rule in role["rules"]
+        for group in rule["apiGroups"]
+        for resource in rule["resources"]
+        for verb in rule["verbs"]
+    }
+
+
+INFRASTRUCTURE_RUNTIME_PERMISSIONS = {
+    ("", "pods", "list"),
+    ("", "pods/log", "get"),
+    ("", "secrets", "create"),
+    ("", "secrets", "get"),
+    ("", "secrets", "update"),
+    ("", "secrets", "delete"),
+    ("", "persistentvolumeclaims", "create"),
+    ("batch", "jobs", "create"),
+    ("batch", "jobs", "get"),
+    ("batch", "jobs", "list"),
+    ("batch", "jobs", "delete"),
+    ("", "services", "create"),
+    ("", "services", "delete"),
+    ("apps", "deployments", "create"),
+    ("apps", "deployments", "delete"),
+    ("networking.k8s.io", "ingresses", "create"),
+    ("networking.k8s.io", "ingresses", "delete"),
+    ("networking.k8s.io", "networkpolicies", "create"),
+    ("networking.k8s.io", "networkpolicies", "get"),
+    ("networking.k8s.io", "networkpolicies", "update"),
+}
+
+INFRASTRUCTURE_DASK_PERMISSIONS = {
+    ("networking.k8s.io", "networkpolicies", "delete"),
+    ("kubernetes.dask.org", "daskclusters", "create"),
+    ("kubernetes.dask.org", "daskclusters", "get"),
+    ("kubernetes.dask.org", "daskclusters", "delete"),
+    ("kubernetes.dask.org", "daskautoscalers", "create"),
+    ("kubernetes.dask.org", "daskautoscalers", "delete"),
+}
+
+INFRASTRUCTURE_TRAEFIK_PERMISSIONS = {
+    ("traefik.io", "middlewares", "create"),
+    ("traefik.io", "middlewares", "delete"),
+}
+
+
+def test_infrastructure_cluster_role_only_reads_nodes():
+    """The only cluster-wide permissions are node and node metrics reads."""
+    rendered = _helm_template("-f", str(VALUES_DEV))
+    role = _rendered_resource(rendered, "ClusterRole", "reana-node-reader")
+    binding = _rendered_resource(rendered, "ClusterRoleBinding", "reana-read-nodes")
+
+    assert _rbac_permissions(role) == {
+        ("", "nodes", "list"),
+        ("metrics.k8s.io", "nodes", "list"),
+    }
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "reana-infrastructure",
+            "namespace": "default",
+        }
+    ]
+    cluster_roles = [
+        document["metadata"]["name"]
+        for document in yaml.safe_load_all(rendered)
+        if document
+        and document["kind"] == "ClusterRole"
+        and document["metadata"]["name"].startswith("reana-")
+        and not document["metadata"]["name"].startswith("reana-traefik")
+    ]
+    assert cluster_roles == ["reana-node-reader"]
+
+
+@pytest.mark.parametrize(
+    "extra_args, expected",
+    (
+        ((), INFRASTRUCTURE_RUNTIME_PERMISSIONS),
+        (
+            ("--set", "dask.enabled=true"),
+            INFRASTRUCTURE_RUNTIME_PERMISSIONS
+            | INFRASTRUCTURE_DASK_PERMISSIONS
+            | INFRASTRUCTURE_TRAEFIK_PERMISSIONS,
+        ),
+        (
+            (
+                "--set",
+                "dask.enabled=true",
+                "--set",
+                "traefik.enabled=false",
+            ),
+            INFRASTRUCTURE_RUNTIME_PERMISSIONS | INFRASTRUCTURE_DASK_PERMISSIONS,
+        ),
+    ),
+)
+def test_infrastructure_role_grants_only_controller_and_server_calls(
+    extra_args, expected
+):
+    """The namespaced infrastructure role allows exactly the calls in use."""
+    rendered = _helm_template("-f", str(VALUES_DEV), *extra_args)
+    role = _rendered_resource(rendered, "Role", "reana-deployment-manager")
+    assert _rbac_permissions(role) == expected
+
+
+@pytest.mark.parametrize("namespace_runtime", ("", "reana-runtime"))
+def test_infrastructure_roles_follow_runtime_namespace(namespace_runtime):
+    """Workload permissions live in the runtime namespace.
+
+    With a separate runtime namespace, a second role lets the status report
+    list the pods of the release namespace too.
+    """
+    rendered = _helm_template(
+        "-f", str(VALUES_DEV), "--set", f"namespace_runtime={namespace_runtime}"
+    )
+    runtime_namespace = namespace_runtime or "default"
+    role = _rendered_resource(rendered, "Role", "reana-deployment-manager")
+    binding = _rendered_resource(rendered, "RoleBinding", "reana-manage-deployments")
+    assert role["metadata"]["namespace"] == runtime_namespace
+    assert binding["metadata"]["namespace"] == runtime_namespace
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "reana-infrastructure",
+            "namespace": "default",
+        }
+    ]
+
+    pod_readers = [
+        document
+        for document in yaml.safe_load_all(rendered)
+        if document
+        and document["kind"] == "Role"
+        and document["metadata"]["name"] == "reana-pod-reader"
+    ]
+    if namespace_runtime:
+        (pod_reader,) = pod_readers
+        assert pod_reader["metadata"]["namespace"] == "default"
+        assert _rbac_permissions(pod_reader) == {("", "pods", "list")}
+        read_pods = _rendered_resource(rendered, "RoleBinding", "reana-read-pods")
+        assert read_pods["metadata"]["namespace"] == "default"
+    else:
+        assert not pod_readers
+
+
 def test_runtime_worker_role_grants_only_job_controller_calls():
     """The runtime-worker role allows exactly the job controller's API calls.
 
@@ -870,14 +1015,7 @@ def test_runtime_worker_role_grants_only_job_controller_calls():
     """
     rendered = _helm_template("-f", str(VALUES_DEV))
     role = _rendered_resource(rendered, "Role", "reana-runtime-worker")
-    permissions = {
-        (group, resource, verb)
-        for rule in role["rules"]
-        for group in rule["apiGroups"]
-        for resource in rule["resources"]
-        for verb in rule["verbs"]
-    }
-    assert permissions == {
+    assert _rbac_permissions(role) == {
         ("", "pods", "list"),
         ("", "pods", "watch"),
         ("", "pods/log", "get"),

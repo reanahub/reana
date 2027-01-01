@@ -1,7 +1,7 @@
 # -*- coding: utf-8 -*-
 #
 # This file is part of REANA.
-# Copyright (C) 2021, 2023, 2026 CERN.
+# Copyright (C) 2021, 2023, 2026, 2027 CERN.
 #
 # REANA is free software; you can redistribute it and/or modify it
 # under the terms of the MIT License; see LICENSE file for more details.
@@ -671,7 +671,10 @@ def test_workflow_validator_environment_and_network_policy_rbac(tmp_path):
                 for entry in container.get("env", [])
                 if "value" in entry
             }
-        if document.get("kind") == "ClusterRole":
+        if (
+            document.get("kind") == "Role"
+            and document["metadata"]["name"] == "reana-deployment-manager"
+        ):
             for rule in document.get("rules", []):
                 if rule.get("resources") == ["networkpolicies"]:
                     network_policy_verbs = rule["verbs"]
