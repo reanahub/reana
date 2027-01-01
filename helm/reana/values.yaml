@@ -589,9 +589,11 @@ dask-kubernetes-operator:
     name: docker.io/reanahub/reana-dask-kubernetes-operator
     tag: 0.95.0-alpha.5
   serviceAccount:
-    create: false
-    # Change the reana prefix if you opted another prefix in your cluster
-    name: reana-infrastructure
+    create: true
+    # Leave empty to name the account after the release, for example
+    # reana-dask-kubernetes-operator. It must differ from the accounts of the
+    # other REANA components.
+    name: ""
   # Change the reana prefix of the database ConfigMap and Secret names if you
   # opted another prefix in your cluster
   extraEnv:

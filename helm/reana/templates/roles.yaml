@@ -94,6 +94,38 @@ subjects:
 - kind: ServiceAccount
   name: {{ include "reana.prefixed_infrastructure_svaccount_name" . }}
   namespace: {{ .Release.Namespace }}
+{{- if .Values.dask.enabled }}
+{{- $daskOperatorAccount := include "dask_kubernetes_operator.serviceAccountName" (index .Subcharts "dask-kubernetes-operator") }}
+{{- if has $daskOperatorAccount (list "default" (include "reana.prefixed_infrastructure_svaccount_name" .) (include "reana.prefixed_runtime_svaccount_name" .)) }}
+{{- fail (printf "The Dask operator requires a dedicated service account, not %q, which other workloads use. Enable dask-kubernetes-operator.serviceAccount.create, or set dask-kubernetes-operator.serviceAccount.name to an existing dedicated account." $daskOperatorAccount) }}
+{{- end }}
+---
+# The REANA Dask operator stores the logs of finished Dask pods. The Dask
+# operator chart grants the rest of its permissions to the same account.
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: {{ include "reana.prefix" . }}-dask-log-reader
+  namespace: {{ $runtimeNamespace }}
+rules:
+- apiGroups: [""]
+  resources: ["pods/log"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "reana.prefix" . }}-read-dask-logs
+  namespace: {{ $runtimeNamespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "reana.prefix" . }}-dask-log-reader
+subjects:
+- kind: ServiceAccount
+  name: {{ $daskOperatorAccount }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- if ne $runtimeNamespace .Release.Namespace }}
 ---
 # With a separate runtime namespace, the status report of reana-server also

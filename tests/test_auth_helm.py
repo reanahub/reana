@@ -33,11 +33,11 @@ AUTHENTICATED_TEST_SCRIPTS = (
 )
 
 
-def _helm_template(*extra_args, chart=CHART):
+def _helm_template(*extra_args, chart=CHART, release="reana"):
     if shutil.which("helm") is None:
         pytest.skip("helm is not installed")
     result = subprocess.run(
-        ["helm", "template", "reana", str(chart), *extra_args],
+        ["helm", "template", release, str(chart), *extra_args],
         check=True,
         capture_output=True,
         text=True,
@@ -1005,6 +1005,121 @@ def test_infrastructure_roles_follow_runtime_namespace(namespace_runtime):
         assert read_pods["metadata"]["namespace"] == "default"
     else:
         assert not pod_readers
+
+
+@pytest.mark.parametrize("namespace_runtime", ("", "reana-runtime"))
+def test_dask_operator_uses_its_own_service_account(namespace_runtime):
+    """The Dask operator's cluster role is not granted to REANA components.
+
+    The operator reads the logs of Dask pods in the runtime namespace with
+    its own account, and nothing outside the REANA roles binds to the
+    infrastructure account.
+    """
+    rendered = _helm_template(
+        "-f",
+        str(VALUES_DEV),
+        "--set",
+        "dask.enabled=true",
+        "--set",
+        f"namespace_runtime={namespace_runtime}",
+    )
+    operator = _rendered_resource(
+        rendered, "Deployment", "reana-dask-kubernetes-operator"
+    )
+    assert (
+        operator["spec"]["template"]["spec"]["serviceAccountName"]
+        == "reana-dask-kubernetes-operator"
+    )
+
+    infrastructure_bindings = {
+        document["metadata"]["name"]
+        for document in yaml.safe_load_all(rendered)
+        if document
+        and document["kind"] in ("RoleBinding", "ClusterRoleBinding")
+        and any(
+            subject["name"] == "reana-infrastructure"
+            for subject in document["subjects"]
+        )
+    }
+    expected_bindings = {"reana-read-nodes", "reana-manage-deployments"}
+    if namespace_runtime:
+        expected_bindings.add("reana-read-pods")
+    assert infrastructure_bindings == expected_bindings
+
+    role = _rendered_resource(rendered, "Role", "reana-dask-log-reader")
+    binding = _rendered_resource(rendered, "RoleBinding", "reana-read-dask-logs")
+    assert role["metadata"]["namespace"] == (namespace_runtime or "default")
+    assert _rbac_permissions(role) == {("", "pods/log", "get")}
+    assert binding["subjects"] == [
+        {
+            "kind": "ServiceAccount",
+            "name": "reana-dask-kubernetes-operator",
+            "namespace": "default",
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    "release, extra_args, account",
+    (
+        ("reana", (), "reana-dask-kubernetes-operator"),
+        ("lab", (), "lab-dask-kubernetes-operator"),
+        (
+            "lab",
+            ("--set", "dask-kubernetes-operator.serviceAccount.name=lab-dask"),
+            "lab-dask",
+        ),
+    ),
+)
+def test_dask_log_reader_binds_the_operator_account(release, extra_args, account):
+    """The log reader binds whichever account the Dask operator runs as."""
+    rendered = _helm_template(
+        "-f",
+        str(VALUES_DEV),
+        "--set",
+        "dask.enabled=true",
+        *extra_args,
+        release=release,
+    )
+    operator = _rendered_resource(
+        rendered, "Deployment", f"{release}-dask-kubernetes-operator"
+    )
+    binding = _rendered_resource(rendered, "RoleBinding", f"{release}-read-dask-logs")
+    assert operator["spec"]["template"]["spec"]["serviceAccountName"] == account
+    assert binding["subjects"] == [
+        {"kind": "ServiceAccount", "name": account, "namespace": "default"}
+    ]
+
+
+@pytest.mark.parametrize(
+    "name, create, account",
+    (
+        ("lab-infrastructure", "true", "lab-infrastructure"),
+        ("lab-infrastructure", "false", "lab-infrastructure"),
+        ("lab-runtime", "true", "lab-runtime"),
+        ("lab-runtime", "false", "lab-runtime"),
+        ("default", "false", "default"),
+        ("", "false", "default"),
+    ),
+)
+def test_chart_rejects_dask_operator_sharing_an_account(name, create, account):
+    """The Dask operator's cluster role must not reach other workloads."""
+    with pytest.raises(subprocess.CalledProcessError) as exc_info:
+        _helm_template(
+            "-f",
+            str(VALUES_DEV),
+            "--set",
+            "dask.enabled=true",
+            "--set",
+            f"dask-kubernetes-operator.serviceAccount.name={name}",
+            "--set",
+            f"dask-kubernetes-operator.serviceAccount.create={create}",
+            release="lab",
+        )
+
+    assert f'requires a dedicated service account, not "{account}"' in (
+        exc_info.value.stderr
+    )
 
 
 def test_runtime_worker_role_grants_only_job_controller_calls():
